@@ -1,40 +1,1242 @@
-import {useEffect,useState} from 'react';
-import {Activity,ArrowRight,Check,ChevronRight,Database,FlaskConical,LayoutDashboard,ListOrdered,Monitor,Play,RotateCcw,CalendarDays,Users,BookOpen,Radio,Pause,X} from 'lucide-react';
-import {loadState,transition,type Action,type InteropEvent,type Modality,type Study} from '../domain/workflow';
-import {seed} from '../data/seed';
-import {StudyTable} from '../components/StudyTable';
-const nav=[['Overview',LayoutDashboard],['Patients',Users],['Orders',ListOrdered],['Schedule',CalendarDays],['Modality',Radio],['PACS',Database],['IHE Monitor',Activity],['Demo Guide',BookOpen]] as const;
-const stages=['Registration','Order entry','Scheduling','Worklist','Acquisition','Completion','Archive','Review'];
-const lessons=['Patient Registration confirms the fictional identity of Alex Morgan.','The Order Placer requests CT Head with an HL7 v2-style example.','The Order Filler assigns CT-01 and an appointment.','The Acquisition Modality queries a simulated DICOM worklist.','The modality reports MPPS in progress after identity verification.','MPPS completed is separate from image storage. A synthetic image is created.','C-STORE simulates transfer to the Image Archive.','Image Display opens the synthetic study. No clinical interpretation is provided.'];
-export default function App(){
- const [state,setState]=useState(()=>{try{return loadState(localStorage.getItem('radflow-v1'),seed);}catch{return seed();}});
- const [page,setPage]=useState('Overview'),[toast,setToast]=useState(''),[search,setSearch]=useState(''),[selectedPatient,setSelectedPatient]=useState('RAD-1001'),[device,setDevice]=useState('CT-01'),[queried,setQueried]=useState(false),[detail,setDetail]=useState<InteropEvent|null>(null),[protocol,setProtocol]=useState('All protocols'),[eventStatus,setEventStatus]=useState('All statuses'),[viewer,setViewer]=useState<Study|null>(null),[zoom,setZoom]=useState(1),[contrast,setContrast]=useState(1),[review,setReview]=useState<number|null>(null),[step,setStep]=useState(-1),[playing,setPlaying]=useState(false),[appointment,setAppointment]=useState(new Date(Date.now()+3600000).toISOString().slice(0,16)),[storageWarning,setStorageWarning]=useState(false);
- useEffect(()=>{try{localStorage.setItem('radflow-v1',JSON.stringify(state));setStorageWarning(false);}catch{setStorageWarning(true);}},[state]);
- useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(''),5000);return()=>clearTimeout(t);}},[toast]);
- function act(a:Action){try{const next=transition(state,a);setState(next);const failed=next.events[0]?.id!==state.events[0]?.id&&next.events[0]?.status==='FAILED';setToast(failed?'Operation blocked. Resolve the injected fault, then retry.':'Action completed · simulated state updated');return !failed;}catch(e){setToast((e as Error).message);return false;}}
- function reset(){setReview(null);setPlaying(false);setStep(-1);setState(seed());setQueried(false);setViewer(null);setDetail(null);setToast('Demo restored to original seed data.');}
- function demoNext(){setReview(null);const n=step+1;const demo=state.studies.find(s=>s.id==='ST-DEMO');let ok=true;if(n===0){if(!state.patients.some(p=>p.id==='RAD-1001'))ok=act({type:'register',patient:{id:'RAD-1001',name:'Alex Morgan',dob:'1988-04-12',sex:'X'}});else ok=act({type:'verify',patientId:'RAD-1001'});}if(n===1)ok=act({type:'order',study:{id:'ST-DEMO',patientId:'RAD-1001',modality:'CT',examType:'CT Head',indication:'Fictional teaching scenario: demonstration of an imaging request',priority:'ROUTINE',status:'REQUESTED'}});if(n===2)ok=act({type:'schedule',id:'ST-DEMO',device:'CT-01',at:new Date().toISOString()});if(n===3){ok=act({type:'query',device:'CT-01'});setDevice('CT-01');setQueried(true);}if(n===4)ok=act({type:'start',id:'ST-DEMO'});if(n===5)ok=act({type:'complete',id:'ST-DEMO'});if(n===6)ok=act({type:'archive',id:'ST-DEMO'});if(n===7&&demo){ok=act({type:'view',id:demo.id});setViewer(demo);setPage('PACS');}if(ok)setStep(n);else setPlaying(false);if(n>=7)setPlaying(false);}
- useEffect(()=>{if(playing){const t=setTimeout(demoNext,1600);return()=>clearTimeout(t);}},[playing,step,state]);
- useEffect(()=>{if(!detail&&!viewer)return;const before=document.activeElement as HTMLElement|null;const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){setDetail(null);setViewer(null);}if(e.key==='Tab'){const modal=document.querySelector('[role="dialog"]');const items=modal?.querySelectorAll<HTMLElement>('button,input,select,[tabindex="0"]');if(!items?.length)return;const first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}};document.addEventListener('keydown',key);return()=>{document.removeEventListener('keydown',key);before?.focus();};},[detail,viewer]);
- const errors=state.events.filter(e=>e.status==='FAILED'&&!e.resolved).length;
- const patient=state.patients.find(p=>p.id===selectedPatient);
- const scheduleAction=(s:Study)=><button onClick={()=>act({type:'schedule',id:s.id,device:`${s.modality}-01`,at:appointment})}>Schedule <ArrowRight size={13}/></button>;
- const acquisitionAction=(s:Study)=><button onClick={()=>act({type:s.status==='SCHEDULED'?'start':s.status==='IN_PROGRESS'?'complete':'archive',id:s.id})}>{s.status==='SCHEDULED'?'Start Acquisition':s.status==='IN_PROGRESS'?'Complete Acquisition':'Send to PACS'}</button>;
- function formData(e:React.FormEvent<HTMLFormElement>){e.preventDefault();return Object.fromEntries(new FormData(e.currentTarget)) as Record<string,string>;}
- const demoPanel=<section className="panel demo-panel"><div><span className="eyebrow">GUIDED WALKTHROUGH</span><h2>{step<0?'One examination. Eight connected stages.':`${(review??step)+1} / 8 · ${stages[review??step]}`}</h2><p>{step<0?'Follow Alex Morgan’s CT Head examination from patient identity to archived image.':lessons[review??step]}</p></div><div className="button-row"><button disabled={step<0} onClick={()=>{setPlaying(false);setReview(Math.max(0,(review??step)-1));}}>Previous explanation</button><button disabled={step>=7} onClick={demoNext}>Next step</button><button className="primary" disabled={step>=7} onClick={()=>setPlaying(!playing)}>{playing?<Pause size={15}/>:<Play size={15}/>} {playing?'Pause':'Play demo'}</button></div><small>Previous reviews the explanation; completed state is retained. Reset Demo restarts the workflow.</small></section>;
- return <div className="shell"><aside><a className="brand" href="#" onClick={()=>setPage('Overview')}><span className="brand-icon"><Activity/></span>RadFlow<span className="version">V0</span></a><div className="sidebar-label">RADIOLOGY WORKSPACE</div><nav>{nav.map(([name,Icon])=><button key={name} className={page===name?'active':''} onClick={()=>setPage(name)}><Icon size={18}/>{name}{name==='IHE Monitor'&&<span className="count">{state.events.length}</span>}</button>)}</nav><div className="sidebar-bottom"><FlaskConical size={22}/><strong>A safe space to simulate</strong><p>Fictional patients.<br/>Real workflow concepts.</p><span className="simulation">SIMULATION · V0</span></div></aside><div className="workspace"><header><div className="breadcrumb">Workspace <ChevronRight size={14}/> <strong>{page}</strong></div><div className="header-actions"><span className="local-dot">Local simulation</span><button onClick={reset}><RotateCcw size={14}/>Reset Demo</button></div></header><main><div className="page-title"><div><span className="eyebrow">IHE SCHEDULED WORKFLOW · EDUCATIONAL SIMULATOR</span><h1>{page==='Overview'?'Radiology, in flow.':page}</h1><p>{page==='Overview'?'A connected view of every examination, from registration to archive.':'Explore the actors and exchanges behind a simplified radiology pathway.'}</p></div><span className="simulation">SIMULATION · V0</span></div>{storageWarning&&<p role="alert" className="warning">Browser storage unavailable. Changes persist only for this session.</p>}
- {page==='Overview'&&<><div className="kpis">{[['Patients',state.patients.length,'Fictional identities'],['Pending orders',state.studies.filter(s=>s.status==='REQUESTED').length,'Awaiting scheduling'],['Scheduled',state.studies.filter(s=>s.status==='SCHEDULED').length,'Ready for worklist'],['Completed',state.studies.filter(s=>['ACQUIRED','ARCHIVED'].includes(s.status)).length,'Acquisition complete'],['Open errors',errors,'Injected failures']].map(([label,value,hint])=><div className="kpi" key={label}><span>{label}</span><strong>{value}</strong><small>{hint}</small></div>)}</div><section className="hero"><div><span className="eyebrow">FROM ORDER TO IMAGE</span><h2>See interoperability<br/>in motion.</h2><p>Walk through a CT Head examination with Alex Morgan.<br/>Every step becomes a readable, simulated exchange.</p><button className="primary" onClick={()=>{setPage('Demo Guide');setPlaying(step<7);}}><Play size={16}/>Run Guided Demo<ArrowRight size={16}/></button></div><div className="hero-graphic"><Monitor size={65}/><div className="scan-lines"/><span>CT-01 <b>● SIMULATED</b></span></div></section><section className="panel"><div className="section-heading"><h2>The examination pathway</h2><span className="muted">SWF-inspired · simplified subset</span></div><div className="workflow">{stages.map((x,i)=><div className={i===step?'current':i<step?'done':''} key={x}><span>{i<step?<Check size={15}/>:String(i+1).padStart(2,'0')}</span><strong>{x}</strong></div>)}</div></section><div className="overview-grid"><section className="panel"><div className="section-heading"><h2>Recent activity</h2><button onClick={()=>setPage('IHE Monitor')}>View monitor <ArrowRight size={14}/></button></div>{!state.events.length?<div className="empty"><Activity size={26}/><p>Your workflow starts here.</p><small>Run the demo or create an order to generate events.</small></div>:state.events.slice(0,4).map(e=><button className="activity" key={e.id} onClick={()=>setDetail(e)}><span className={e.status==='FAILED'?'event-dot failed':'event-dot'}/><div><strong>{e.operation}</strong><small>{e.actorFrom} → {e.actorTo}</small></div><time>{new Date(e.timestamp).toLocaleTimeString()}</time></button>)}</section><section className="panel"><span className="eyebrow">WORKSPACE SNAPSHOT</span><h2>Ready for the next step</h2><p>{state.studies.filter(s=>s.status==='REQUESTED').length} orders await scheduling. Assign a device and appointment to make them available on the modality worklist.</p><button onClick={()=>setPage('Schedule')}>Open schedule <ArrowRight size={14}/></button><div className="note">All exchanges are simulated. No clinical systems are connected.</div></section></div><section className="panel"><div className="section-heading"><h2>Examination queue</h2><button onClick={()=>setPage('Orders')}>All orders <ArrowRight size={14}/></button></div><StudyTable studies={state.studies} patients={state.patients}/></section></>}
- {page==='Patients'&&<><section className="panel"><h2>Register fictional patient</h2><form onSubmit={e=>{const d=formData(e);if(act({type:'register',patient:{id:d.id.trim(),name:d.name.trim(),dob:d.dob,sex:d.sex}}))e.currentTarget.reset();}}><label>Local ID<input name="id" required placeholder="RAD-1005"/></label><label>Full name<input name="name" required placeholder="Fictional name"/></label><label>Date of birth<input name="dob" type="date" required max={new Date().toISOString().slice(0,10)}/></label><label>Sex<select name="sex"><option>X</option><option>F</option><option>M</option><option>Unspecified</option></select></label><button className="primary">Add patient</button></form></section><section className="panel"><label>Search fictional patients<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Name or patient ID"/></label><div className="patient-grid">{state.patients.filter(p=>`${p.name} ${p.id}`.toLowerCase().includes(search.toLowerCase())).map(p=><button className={selectedPatient===p.id?'patient selected':'patient'} key={p.id} onClick={()=>setSelectedPatient(p.id)}><span className="avatar">{p.name.split(' ').map(x=>x[0]).join('')}</span><strong>{p.name}</strong><small>{p.id} · {p.dob}</small></button>)}</div><h2>{patient?.name} · linked studies</h2><StudyTable patients={state.patients} studies={state.studies.filter(s=>s.patientId===selectedPatient)}/></section></>}
- {page==='Orders'&&<><section className="panel"><h2>Create imaging order</h2><form onSubmit={e=>{const d=formData(e);if(act({type:'order',study:{id:`ST-${crypto.randomUUID().slice(0,8)}`,patientId:d.patientId,modality:d.modality as Modality,examType:d.examType,indication:d.indication,priority:d.priority as Study['priority'],status:'REQUESTED'}}))e.currentTarget.reset();}}><label>Patient<select name="patientId">{state.patients.map(p=><option key={p.id} value={p.id}>{p.name} · {p.id}</option>)}</select></label><label>Modality<select name="modality"><option>CT</option><option>MR</option><option value="XR">X-ray</option></select></label><label>Exam type<input name="examType" required placeholder="CT Head"/></label><label>Priority<select name="priority"><option>ROUTINE</option><option>URGENT</option></select></label><label className="wide">Fictional indication<input name="indication" required placeholder="Teaching scenario only"/></label><button className="primary">Create order</button></form></section><section className="panel"><h2>All examinations</h2><StudyTable patients={state.patients} studies={state.studies}/></section></>}
- {page==='Schedule'&&<section className="panel"><div className="section-heading"><div><h2>Schedule requested orders</h2><p>The matching device is assigned automatically: CT-01, MR-01 or XR-01.</p></div><label>Appointment (local time)<input type="datetime-local" value={appointment} onChange={e=>setAppointment(e.target.value)}/></label></div><StudyTable patients={state.patients} studies={state.studies.filter(s=>s.status==='REQUESTED')} actions={scheduleAction}/><h2>Scheduled examinations</h2><StudyTable patients={state.patients} studies={state.studies.filter(s=>s.status==='SCHEDULED')}/></section>}
- {page==='Modality'&&<><section className="panel"><div className="section-heading"><div><h2>Acquisition console</h2><p>Query the worklist, acquire a synthetic image, then transfer it to PACS.</p></div><div className="button-row"><label>Device<select value={device} onChange={e=>{setDevice(e.target.value);setQueried(false);}}><option>CT-01</option><option>MR-01</option><option>XR-01</option></select></label><button className="primary" onClick={()=>{act({type:'query',device});setQueried(true);}}>Query Worklist</button></div></div>{queried?<StudyTable patients={state.patients} studies={state.studies.filter(s=>s.assignedDevice===device&&['SCHEDULED','IN_PROGRESS','ACQUIRED'].includes(s.status))} actions={acquisitionAction}/>:<p className="empty">Query this device’s worklist to begin. This is a simulated DICOM query.</p>}</section><section className="panel faults"><h2>Failure laboratory</h2><p>Deterministic faults block the next relevant operation. Resolve the fault, then retry that action.</p><div className="button-row">{(['mismatch','pacsFailure'] as const).map(kind=><button className={state[kind]?'danger':''} key={kind} onClick={()=>act({type:'inject',kind,value:!state[kind]})}>{state[kind]?'Resolve':'Inject'} {kind==='mismatch'?'patient-ID mismatch':'PACS transfer failure'}</button>)}</div><small>Active: {state.mismatch?'Identity mismatch. ':''}{state.pacsFailure?'PACS transfer failure. ':''}{!state.mismatch&&!state.pacsFailure?'None':''}</small></section></>}
- {page==='PACS'&&<section className="panel"><h2>Image archive</h2><p>Stored synthetic studies · no DICOM network association is established.</p><StudyTable patients={state.patients} studies={state.studies.filter(s=>s.status==='ARCHIVED')} actions={s=><button onClick={()=>{act({type:'view',id:s.id});setViewer(s);setZoom(1);setContrast(1);}}>Open viewer</button>}/></section>}
- {page==='IHE Monitor'&&<section className="panel"><div className="section-heading"><div><h2>Transaction stream</h2><p>{state.events.length} simulated exchanges · {errors} unresolved failures</p></div><div className="button-row"><label>Protocol<select value={protocol} onChange={e=>setProtocol(e.target.value)}>{['All protocols','HL7 v2-style','DICOM MWL','DICOM MPPS','DICOM C-STORE','internal simulation'].map(p=><option key={p}>{p}</option>)}</select></label><label>Status<select value={eventStatus} onChange={e=>setEventStatus(e.target.value)}><option>All statuses</option><option>SUCCESS</option><option>FAILED</option></select></label></div></div><div className="table-wrap"><table><thead><tr><th>Time</th><th>Operation / study</th><th>Sender → Receiver</th><th>Protocol</th><th>Status</th><th>Payload</th></tr></thead><tbody>{state.events.filter(e=>(protocol==='All protocols'||e.protocol===protocol)&&(eventStatus==='All statuses'||e.status===eventStatus)).map(e=><tr key={e.id}><td>{new Date(e.timestamp).toLocaleTimeString()}</td><td><strong>{e.operation}</strong><small>{e.studyId||'Patient / worklist exchange'}</small></td><td>{e.actorFrom}<small>→ {e.actorTo}</small></td><td>{e.protocol}</td><td><span className={`badge ${e.status}`}>{e.status}</span>{e.resolved&&<small>Resolved</small>}</td><td><button onClick={()=>setDetail(e)}>Inspect</button></td></tr>)}</tbody></table>{!state.events.length&&<p className="empty">No exchanges yet. Run the guided demo or use the workflow screens.</p>}</div></section>}
- {page==='Demo Guide'&&<>{demoPanel}<section className="panel"><h2>A 3–5 minute teaching walkthrough</h2><ol className="guide">{stages.map((s,i)=><li key={s}><strong>{s}</strong><p>{lessons[i]}</p></li>)}</ol><div className="note">Failure demonstration: pause before Acquisition, open Modality, inject patient-ID mismatch, and click Start Acquisition. Inspect the failed event, resolve the mismatch, and retry. For transfer recovery, inject PACS failure before Send to PACS.</div><p>The seed already includes Alex Morgan. Guided registration verifies this existing identity. Reset first if a previous guided run created ST-DEMO.</p></section></>}
- <footer>Educational prototype · IHE SWF-inspired · No clinical use · No certified interoperability</footer></main></div>{toast&&<div className="toast" role="status">{toast}<button aria-label="Dismiss notification" onClick={()=>setToast('')}><X size={15}/></button></div>}
- {detail&&<div className="overlay" onClick={()=>setDetail(null)}><section className="drawer" role="dialog" aria-modal="true" aria-label="Simulated transaction details" onClick={e=>e.stopPropagation()}><button autoFocus className="close" onClick={()=>setDetail(null)} aria-label="Close transaction details"><X/></button><span className="simulation">SIMULATED TRANSACTION</span><h2>{detail.operation}</h2><p>{detail.actorFrom} → {detail.actorTo}</p><dl><dt>Protocol</dt><dd>{detail.protocol}</dd><dt>Status</dt><dd>{detail.status}{detail.resolved?' · Resolved':''}</dd><dt>Timestamp</dt><dd>{detail.timestamp}</dd><dt>Event ID</dt><dd>{detail.id}</dd><dt>Study</dt><dd>{detail.studyId||'Not study-specific'}</dd></dl><p className="note">{detail.protocol==='DICOM MWL'?'The Acquisition Modality asks the Order Filler for scheduled procedure steps. This query is separate from HL7 order messages.':detail.protocol==='DICOM MPPS'?'The Acquisition Modality reports the performed procedure step. MPPS status does not imply images have been archived.':detail.protocol==='DICOM C-STORE'?'The Acquisition Modality transfers a synthetic image object to the Image Archive.':'Patient Registration, Order Placer and Order Filler coordinate identity and requested work through educational message approximations.'}</p><pre>{detail.payload}</pre><small>No real message was sent and no real DICOM association was established.</small></section></div>}
- {viewer&&<div className="overlay" onClick={()=>setViewer(null)}><section className="viewer" role="dialog" aria-modal="true" aria-label="Synthetic study viewer" onClick={e=>e.stopPropagation()}><div className="section-heading"><div><span className="simulation">SYNTHETIC · ILLUSTRATIVE · NON-DIAGNOSTIC</span><h2>{viewer.examType} · {viewer.id}</h2><p>{state.patients.find(p=>p.id===viewer.patientId)?.name} · {viewer.acquiredAt?new Date(viewer.acquiredAt).toLocaleString():''}</p></div><button autoFocus aria-label="Close viewer" onClick={()=>setViewer(null)}><X/></button></div><div className="image-stage"><svg viewBox="0 0 400 400" style={{transform:`scale(${zoom})`,filter:`contrast(${contrast})`}} aria-label="Abstract synthetic anatomical illustration"><rect width="400" height="400" fill="#080e15"/><ellipse cx="200" cy="200" rx="138" ry="165" fill="#cbd3d9"/><ellipse cx="200" cy="200" rx="123" ry="149" fill="#39434e"/><path d="M190 70 C75 93 75 307 190 333 C218 286 153 255 192 220 C153 177 219 118 190 70 M210 70 C325 93 325 307 210 333 C182 286 247 255 208 220 C247 177 181 118 210 70" fill="#8b979f"/>{[120,160,200,240,280].map(y=><path key={y} d={`M105 ${y} Q155 ${y-25} 185 ${y+10} M215 ${y+10} Q245 ${y-25} 295 ${y}`} fill="none" stroke="#596570" strokeWidth="8"/>)}<text x="200" y="385" textAnchor="middle" fill="#b8c9d5" fontSize="11">DRAWN DEMONSTRATION — NOT A MEDICAL SCAN</text></svg></div><div className="button-row"><label>Zoom {zoom.toFixed(1)}×<input type="range" min="0.5" max="2" step="0.1" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label><label>Contrast simulation<input type="range" min="0.5" max="2" step="0.1" value={contrast} onChange={e=>setContrast(+e.target.value)}/></label></div></section></div>}
- </div>;
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowRight,
+  BookOpen,
+  CalendarDays,
+  Check,
+  ChevronRight,
+  Database,
+  LayoutDashboard,
+  ListOrdered,
+  Monitor,
+  Moon,
+  Network,
+  Pause,
+  Play,
+  Radio,
+  RotateCcw,
+  Sun,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import {
+  deviceFor,
+  patientName,
+  type InteropEvent,
+  type Modality,
+  type Study,
+} from '../../shared/domain';
+import { LocalEngine, type Engine } from '../app/engine';
+import { RemoteEngine } from '../app/remoteEngine';
+import { WorkflowProvider, useWorkflow } from '../app/WorkflowContext';
+import {
+  Badge,
+  Banner,
+  Button,
+  DefinitionList,
+  EmptyState,
+  Overlay,
+  OverlayHeader,
+  Panel,
+  SelectField,
+  Stat,
+  Tabs,
+  TextField,
+  ToastProvider,
+  useToast,
+} from '../ui';
+import { StudyTable } from '../components/StudyTable';
+import { StudyStatusBadge, StudyTimeline } from '../components/StudyTimeline';
+import { DicomViewerModal } from '../components/DicomViewerModal';
+import { EventInspectorDrawer, TRANSACTION_EXPLANATIONS } from '../components/EventInspectorDrawer';
+import { SequenceDiagram } from '../components/SequenceDiagram';
+import { NetworkSettingsPanel } from '../components/NetworkSettingsPanel';
+import { RadFlowLogo } from '../components/RadFlowLogo';
+
+type PageId =
+  | 'Overview'
+  | 'Patients'
+  | 'Orders'
+  | 'Schedule'
+  | 'Modality'
+  | 'PACS'
+  | 'IHE Monitor'
+  | 'Network & IHE'
+  | 'Demo Guide';
+
+type ActorRole =
+  | 'ALL'
+  | 'ADT'
+  | 'ORDER_PLACER'
+  | 'DSS_OF'
+  | 'MODALITY'
+  | 'PACS_DISPLAY';
+
+const ROLE_LABELS: Record<ActorRole, { title: string; subtitle: string; allowedPages: PageId[] }> = {
+  ALL: {
+    title: 'All Views',
+    subtitle: 'Full access across registration, ordering, scheduling, scanner room and archive',
+    allowedPages: ['Overview', 'Patients', 'Orders', 'Schedule', 'Modality', 'PACS', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+  },
+  ADT: {
+    title: 'Front Desk Registration',
+    subtitle: 'Registers patients and updates demographics',
+    allowedPages: ['Overview', 'Patients', 'IHE Monitor', 'Demo Guide'],
+  },
+  ORDER_PLACER: {
+    title: 'Ordering Physician',
+    subtitle: 'Requests imaging examinations for patients',
+    allowedPages: ['Overview', 'Patients', 'Orders', 'IHE Monitor', 'Demo Guide'],
+  },
+  DSS_OF: {
+    title: 'Radiology Scheduler',
+    subtitle: 'Assigns imaging rooms and appointment times',
+    allowedPages: ['Overview', 'Orders', 'Schedule', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+  },
+  MODALITY: {
+    title: 'Scanner Technologist',
+    subtitle: 'Checks the room worklist, performs the scan and sends images to the archive',
+    allowedPages: ['Overview', 'Modality', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+  },
+  PACS_DISPLAY: {
+    title: 'Radiologist / Image Review',
+    subtitle: 'Opens archived examinations in the image viewer',
+    allowedPages: ['Overview', 'PACS', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+  },
+};
+
+const NAV_ITEMS: Array<[PageId, typeof LayoutDashboard]> = [
+  ['Overview', LayoutDashboard],
+  ['Patients', Users],
+  ['Orders', ListOrdered],
+  ['Schedule', CalendarDays],
+  ['Modality', Radio],
+  ['PACS', Database],
+  ['IHE Monitor', Activity],
+  ['Network & IHE', Network],
+  ['Demo Guide', BookOpen],
+];
+
+const OVERVIEW_STAGES = [
+  'Registration',
+  'Order entry',
+  'Scheduling',
+  'Worklist',
+  'Acquisition',
+  'Completion',
+  'Archive',
+  'Review',
+];
+
+const DEMO_TECHNICAL_STAGES = [
+  'Registration [RAD-1]',
+  'Order entry [RAD-2]',
+  'Scheduling [RAD-4]',
+  'Worklist [RAD-5]',
+  'Acquisition [RAD-6]',
+  'Completion [RAD-7]',
+  'Store & Commit [RAD-8/10]',
+  'Review [RAD-16]',
+];
+
+const LESSONS = [
+  'ADT Patient Registration confirms the fictional identity of Alex Morgan (RAD-1001) [RAD-1].',
+  'The Order Placer requests a CT Head examination [RAD-2] with Placer/Filler order numbers and Accession Number.',
+  'The DSS/Order Filler assigns CT-01 and notifies the Image Manager [RAD-4] (OMI^O23).',
+  'The Acquisition Modality queries the Order Filler via DICOM Modality Worklist C-FIND [RAD-5].',
+  'The modality verifies identity and sends DICOM MPPS N-CREATE (IN PROGRESS) [RAD-6] via the PPS Manager.',
+  'The modality sends DICOM MPPS N-SET (COMPLETED) [RAD-7]. MPPS completion is separate from image storage.',
+  'The modality transfers the synthetic DICOM dataset via C-STORE [RAD-8] and confirms Storage Commitment [RAD-10].',
+  'Image Display opens the archived study in the viewer [RAD-16]. No clinical interpretation is provided.',
+];
+
+function parseHashRoute(): { page: PageId; studyId?: string; eventId?: string } {
+  if (typeof window === 'undefined') return { page: 'Overview' };
+  const raw = window.location.hash.replace(/^#\/?/, '');
+  if (!raw) return { page: 'Overview' };
+  const [segment, query] = raw.split('?');
+  const decoded = decodeURIComponent(segment || 'Overview');
+  const matched = NAV_ITEMS.find(([name]) => name.toLowerCase() === decoded.toLowerCase())?.[0] ?? 'Overview';
+  const params = new URLSearchParams(query || '');
+  return {
+    page: matched,
+    studyId: params.get('study') || undefined,
+    eventId: params.get('event') || undefined,
+  };
 }
 
+export default function App() {
+  const localEngine = useMemo(() => new LocalEngine(), []);
+  const remoteEngine = useMemo(() => new RemoteEngine('http://127.0.0.1:3001'), []);
+  const [engine, setEngine] = useState<Engine>(localEngine);
 
+  return (
+    <ToastProvider>
+      <WorkflowProvider engine={engine}>
+        <RadFlowWorkspace
+          engine={engine}
+          localEngine={localEngine}
+          remoteEngine={remoteEngine}
+          onSelectEngine={setEngine}
+        />
+      </WorkflowProvider>
+    </ToastProvider>
+  );
+}
+
+function RadFlowWorkspace({
+  engine,
+  localEngine,
+  remoteEngine,
+  onSelectEngine,
+}: {
+  engine: Engine;
+  localEngine: LocalEngine;
+  remoteEngine: RemoteEngine;
+  onSelectEngine: (e: Engine) => void;
+}) {
+  const { state, mode, storageWarning, act, reset, openFaults } = useWorkflow();
+  const { notify } = useToast();
+
+  const initialRoute = useMemo(() => parseHashRoute(), []);
+  const [page, setPage] = useState<PageId>(initialRoute.page);
+  const [role, setRole] = useState<ActorRole>('ALL');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return (localStorage.getItem('radflow-theme') as 'light' | 'dark') || 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  const [patientSearch, setPatientSearch] = useState('');
+  const [selectedPatient, setSelectedPatient] = useState('RAD-1001');
+  const [device, setDevice] = useState('CT-01');
+  const [mwlPatientFilter, setMwlPatientFilter] = useState('');
+  const [queried, setQueried] = useState(false);
+
+  const [detailEvent, setDetailEvent] = useState<InteropEvent | null>(null);
+  const [timelineStudy, setTimelineStudy] = useState<Study | null>(null);
+  const [viewerStudy, setViewerStudy] = useState<Study | null>(null);
+
+  const [protocolFilter, setProtocolFilter] = useState('All protocols');
+  const [transactionFilter, setTransactionFilter] = useState('All transactions');
+  const [statusFilter, setStatusFilter] = useState('All statuses');
+  const [monitorView, setMonitorView] = useState<'table' | 'sequence'>('table');
+  const [streamPaused, setStreamPaused] = useState(false);
+
+  const [review, setReview] = useState<number | null>(null);
+  const [step, setStep] = useState(-1);
+  const [playing, setPlaying] = useState(false);
+  const [appointment, setAppointment] = useState(() => new Date(Date.now() + 3600000).toISOString().slice(0, 16));
+
+  const isTechnicalPage = page === 'IHE Monitor' || page === 'Network & IHE' || page === 'Demo Guide';
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('radflow-theme', theme);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    const onHash = () => {
+      const r = parseHashRoute();
+      setPage(r.page);
+      if (r.studyId) {
+        const s = state.studies.find((x) => x.id === r.studyId);
+        if (s) setTimelineStudy(s);
+      }
+      if (r.eventId) {
+        const ev = state.events.find((x) => x.id === r.eventId);
+        if (ev) setDetailEvent(ev);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [state.studies, state.events]);
+
+  function navigate(nextPage: PageId) {
+    setPage(nextPage);
+    try {
+      window.history.replaceState(null, '', `#/${encodeURIComponent(nextPage)}`);
+    } catch {
+      // ignore history errors
+    }
+  }
+
+  async function handleToggleMode(target: 'simulator' | 'server') {
+    if (target === 'simulator') {
+      remoteEngine.disconnectSse();
+      onSelectEngine(localEngine);
+      notify('Switched to in-browser Simulator Mode.', 'info');
+      return;
+    }
+    const ok = await remoteEngine.connect();
+    if (!ok) {
+      notify('Node protocol server (:3001) is not reachable. Start it with: npm run dev:server', 'error');
+      return;
+    }
+    onSelectEngine(remoteEngine);
+    notify('Connected to live server.', 'success');
+  }
+
+  async function handleReset() {
+    setReview(null);
+    setPlaying(false);
+    setStep(-1);
+    setQueried(false);
+    setViewerStudy(null);
+    setDetailEvent(null);
+    setTimelineStudy(null);
+    await reset();
+  }
+
+  const demoBusyRef = useRef(false);
+  async function demoNext() {
+    if (demoBusyRef.current) return;
+    demoBusyRef.current = true;
+    try {
+      setReview(null);
+      const n = step + 1;
+      let ok = true;
+      if (n === 0) {
+        if (!state.patients.some((p) => p.id === 'RAD-1001')) {
+          ok = await act({
+            type: 'register',
+            patient: { id: 'RAD-1001', name: 'Alex Morgan', dob: '1988-04-12', sex: 'X' },
+          });
+        } else {
+          ok = await act({ type: 'verify', patientId: 'RAD-1001' });
+        }
+      }
+      if (n === 1) {
+        ok = await act({
+          type: 'order',
+          study: {
+            id: 'ST-DEMO',
+            patientId: 'RAD-1001',
+            modality: 'CT',
+            examType: 'CT Head',
+            indication: 'Fictional teaching scenario: demonstration of an imaging request',
+            priority: 'ROUTINE',
+            status: 'REQUESTED',
+          },
+        });
+      }
+      if (n === 2) {
+        ok = await act({
+          type: 'schedule',
+          id: 'ST-DEMO',
+          device: 'CT-01',
+          at: new Date().toISOString(),
+        });
+      }
+      if (n === 3) {
+        ok = await act({ type: 'query', device: 'CT-01' });
+        setDevice('CT-01');
+        setQueried(true);
+      }
+      if (n === 4) ok = await act({ type: 'start', id: 'ST-DEMO' });
+      if (n === 5) ok = await act({ type: 'complete', id: 'ST-DEMO' });
+      if (n === 6) ok = await act({ type: 'archive', id: 'ST-DEMO' });
+      if (n === 7) {
+        const latestDemo = engine.getState().studies.find((s) => s.id === 'ST-DEMO');
+        if (latestDemo) {
+          ok = await act({ type: 'view', id: latestDemo.id });
+          setViewerStudy(latestDemo);
+          navigate('PACS');
+        }
+      }
+      if (ok) setStep(n);
+      else setPlaying(false);
+      if (n >= 7) setPlaying(false);
+    } finally {
+      demoBusyRef.current = false;
+    }
+  }
+
+  useEffect(() => {
+    if (!playing) return;
+    const t = setTimeout(() => {
+      void demoNext();
+    }, 1600);
+    return () => clearTimeout(t);
+  }, [playing, step, state]);
+
+  const activePatient = state.patients.find((p) => p.id === selectedPatient);
+  const roleInfo = ROLE_LABELS[role];
+  const visibleNav = NAV_ITEMS.filter(([name]) => roleInfo.allowedPages.includes(name));
+
+  const filteredEvents = useMemo(() => {
+    return state.events.filter((e) => {
+      if (protocolFilter !== 'All protocols' && e.protocol !== protocolFilter) return false;
+      if (transactionFilter !== 'All transactions' && (e.transaction ?? 'INTERNAL') !== transactionFilter) return false;
+      if (statusFilter !== 'All statuses' && e.status !== statusFilter) return false;
+      return true;
+    });
+  }, [state.events, protocolFilter, transactionFilter, statusFilter]);
+
+  function formData(e: React.FormEvent<HTMLFormElement>): Record<string, string> {
+    e.preventDefault();
+    return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+  }
+
+  const scheduleAction = (s: Study) => (
+    <Button
+      size="sm"
+      variant="primary"
+      disabled={role !== 'ALL' && role !== 'DSS_OF'}
+      title={role !== 'ALL' && role !== 'DSS_OF' ? 'Switch role to Radiology Scheduler to schedule' : 'Assign appointment'}
+      onClick={() => void act({ type: 'schedule', id: s.id, device: deviceFor(s.modality), at: appointment })}
+    >
+      Schedule <ArrowRight size={13} />
+    </Button>
+  );
+
+  const acquisitionAction = (s: Study) => {
+    if (s.status === 'SCHEDULED') {
+      return (
+        <Button size="sm" variant="primary" onClick={() => void act({ type: 'start', id: s.id })}>
+          Start Acquisition
+        </Button>
+      );
+    }
+    if (s.status === 'IN_PROGRESS') {
+      return (
+        <Button size="sm" variant="primary" onClick={() => void act({ type: 'complete', id: s.id })}>
+          Complete Acquisition
+        </Button>
+      );
+    }
+    if (s.status === 'STORED') {
+      return (
+        <Button size="sm" variant="primary" onClick={() => void act({ type: 'commit', id: s.id })}>
+          Finalize Archive
+        </Button>
+      );
+    }
+    return (
+      <Button size="sm" variant="primary" onClick={() => void act({ type: 'archive', id: s.id })}>
+        Send to PACS
+      </Button>
+    );
+  };
+
+  return (
+    <div className="shell">
+      <aside aria-label="Primary Sidebar">
+        <a
+          className="brand"
+          href="#/Overview"
+          onClick={(e) => {
+            e.preventDefault();
+            navigate('Overview');
+          }}
+        >
+          <RadFlowLogo />
+        </a>
+
+        <div className="sidebar-label">RADIOLOGY WORKSPACE</div>
+        <nav aria-label="Main navigation">
+          {visibleNav.map(([name, Icon]) => (
+            <button
+              key={name}
+              type="button"
+              className={page === name ? 'active' : ''}
+              onClick={() => navigate(name)}
+            >
+              <Icon size={18} />
+              <span>{name}</span>
+              {name === 'IHE Monitor' && <span className="count">{state.events.length}</span>}
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <div className="workspace">
+        <header className="workspace-header">
+          <div className="breadcrumb">
+            Workspace <ChevronRight size={14} /> <strong>{page}</strong>
+          </div>
+
+          <div className="header-actions">
+            <label className="role-switcher" title={roleInfo.subtitle}>
+              <UserCheck size={14} />
+              <span className="sr-only">Active View Role</span>
+              <select
+                aria-label="Active View Role"
+                value={role}
+                onChange={(e) => {
+                  const nextRole = e.target.value as ActorRole;
+                  setRole(nextRole);
+                  if (!ROLE_LABELS[nextRole].allowedPages.includes(page)) {
+                    navigate('Overview');
+                  }
+                }}
+              >
+                <option value="ALL">Role: All Views</option>
+                <option value="ADT">Role: Front Desk Registration</option>
+                <option value="ORDER_PLACER">Role: Ordering Physician</option>
+                <option value="DSS_OF">Role: Radiology Scheduler</option>
+                <option value="MODALITY">Role: Scanner Technologist</option>
+                <option value="PACS_DISPLAY">Role: Radiologist / Viewer</option>
+              </select>
+            </label>
+
+            <Button
+              size="sm"
+              variant={mode === 'server' ? 'primary' : 'default'}
+              onClick={() => void handleToggleMode(mode === 'server' ? 'simulator' : 'server')}
+              title="Toggle between local browser state and server connection"
+            >
+              <span className="local-dot" data-network={mode === 'server' || undefined}>
+                {mode === 'server' ? 'Server connected' : 'Local simulation'}
+              </span>
+            </Button>
+
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            >
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            </Button>
+
+            <Button size="sm" onClick={() => void handleReset()}>
+              <RotateCcw size={14} /> Reset Demo
+            </Button>
+          </div>
+        </header>
+
+        <main>
+          <div className="page-title">
+            <div>
+              <span className="eyebrow">
+                {isTechnicalPage
+                  ? 'IHE SCHEDULED WORKFLOW.B · TECHNICAL INTEROPERABILITY LAB'
+                  : 'RADIOLOGY DEPARTMENT WORKFLOW · EDUCATIONAL SIMULATOR'}
+              </span>
+              <h1>{page === 'Overview' ? 'Radiology, in flow.' : page}</h1>
+              <p>
+                {role !== 'ALL'
+                  ? `${roleInfo.title} — ${roleInfo.subtitle}`
+                  : page === 'Overview'
+                    ? 'A connected view of every examination, from patient registration to archived study.'
+                    : isTechnicalPage
+                      ? 'Explore the IHE actors, HL7/DICOM transactions, and wire exchanges behind the workflow.'
+                      : 'Manage patients, imaging orders, room schedules, acquisition and image review.'}
+              </p>
+            </div>
+            <Badge tone={mode === 'server' ? 'ok' : 'brand'}>
+              {isTechnicalPage
+                ? mode === 'server'
+                  ? 'LIVE DIMSE + HL7 v2.5.1'
+                  : 'SIMULATION'
+                : mode === 'server'
+                  ? 'CONNECTED'
+                  : 'SIMULATION'}
+            </Badge>
+          </div>
+
+          {storageWarning && (
+            <Banner role="alert">
+              Browser storage unavailable. Changes persist only for this session.
+            </Banner>
+          )}
+
+          {page === 'Overview' && (
+            <div className="stack">
+              <div className="kpis">
+                <Stat label="Patients" value={state.patients.length} hint="Fictional identities" />
+                <Stat
+                  label="Pending orders"
+                  value={state.studies.filter((s) => s.status === 'REQUESTED').length}
+                  hint="Awaiting scheduling"
+                />
+                <Stat
+                  label="Scheduled"
+                  value={state.studies.filter((s) => s.status === 'SCHEDULED').length}
+                  hint="Ready for worklist"
+                />
+                <Stat
+                  label="Completed"
+                  value={state.studies.filter((s) => ['ACQUIRED', 'STORED', 'ARCHIVED'].includes(s.status)).length}
+                  hint="Acquisition complete"
+                />
+                <Stat label="Open errors" value={openFaults} hint="Active workflow faults" />
+              </div>
+
+              <section className="hero">
+                <div>
+                  <span className="eyebrow">FROM ORDER TO IMAGE</span>
+                  <h2>
+                    See the department
+                    <br />
+                    in motion.
+                  </h2>
+                  <p>
+                    Walk through a CT Head examination with Alex Morgan.
+                    <br />
+                    Follow each clinical step from registration to the image archive.
+                  </p>
+                  <div className="row">
+                    <Button
+                      variant="primary"
+                      onClick={() => {
+                        navigate('Demo Guide');
+                        setPlaying(step < 7);
+                      }}
+                    >
+                      <Play size={16} /> Run Guided Demo <ArrowRight size={16} />
+                    </Button>
+                  </div>
+                </div>
+                <div className="hero-graphic">
+                  <Monitor size={65} />
+                  <div className="scan-lines" />
+                  <span>
+                    CT-01 <b>● READY</b>
+                  </span>
+                </div>
+              </section>
+
+              <Panel
+                title="The examination pathway"
+                actions={<span className="muted">8 connected stages</span>}
+              >
+                <div className="workflow">
+                  {OVERVIEW_STAGES.map((x, i) => (
+                    <div className={i === step ? 'current' : i < step ? 'done' : ''} key={x}>
+                      <span>{i < step ? <Check size={15} /> : String(i + 1).padStart(2, '0')}</span>
+                      <strong>{x}</strong>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+
+              <div className="overview-grid">
+                <Panel
+                  title="Recent activity"
+                  actions={
+                    <Button size="sm" onClick={() => navigate('IHE Monitor')}>
+                      View monitor <ArrowRight size={14} />
+                    </Button>
+                  }
+                >
+                  {!state.events.length ? (
+                    <EmptyState icon={<Activity size={26} />} title="Your workflow starts here.">
+                      Run the demo or create an order to generate activity.
+                    </EmptyState>
+                  ) : (
+                    <div className="stack" style={{ gap: 6 }}>
+                      {state.events.slice(0, 5).map((e) => (
+                        <button
+                          type="button"
+                          className="activity"
+                          key={e.id}
+                          onClick={() => setDetailEvent(e)}
+                        >
+                          <span className={e.status === 'FAILED' ? 'event-dot failed' : 'event-dot'} />
+                          <div>
+                            <strong>{e.operation}</strong>
+                            <small>
+                              {e.actorFrom} → {e.actorTo}
+                            </small>
+                          </div>
+                          <time>{new Date(e.timestamp).toLocaleTimeString()}</time>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </Panel>
+
+                <Panel
+                  title="Ready for the next step"
+                  description={`${state.studies.filter((s) => s.status === 'REQUESTED').length} orders await scheduling. Assign a room and appointment time to make them available on the scanner worklist.`}
+                >
+                  <div className="row" style={{ marginBottom: 14 }}>
+                    <Button variant="primary" onClick={() => navigate('Schedule')}>
+                      Open Schedule <ArrowRight size={14} />
+                    </Button>
+                    <Button onClick={() => navigate('Modality')}>Open Modality Console</Button>
+                  </div>
+                  <Banner tone="info">
+                    All patients and examinations in this workspace are fictional and for educational use only.
+                  </Banner>
+                </Panel>
+              </div>
+
+              <Panel
+                title="Examination queue"
+                actions={
+                  <Button size="sm" onClick={() => navigate('Orders')}>
+                    All orders <ArrowRight size={14} />
+                  </Button>
+                }
+              >
+                <StudyTable
+                  studies={state.studies}
+                  patients={state.patients}
+                  onInspectStudy={setTimelineStudy}
+                />
+              </Panel>
+            </div>
+          )}
+
+          {page === 'Patients' && (
+            <div className="stack">
+              <Panel
+                title="Register fictional patient"
+                description="Add a new fictional patient record so imaging orders can be placed."
+              >
+                <form
+                  className="ui-form"
+                  onSubmit={(e) => {
+                    const form = e.currentTarget;
+                    const d = formData(e);
+                    void act({
+                      type: 'register',
+                      patient: {
+                        id: d.id.trim(),
+                        name: d.name.trim(),
+                        dob: d.dob,
+                        sex: d.sex,
+                      },
+                    }).then((ok) => {
+                      if (ok) form.reset();
+                    });
+                  }}
+                >
+                  <TextField label="Patient ID" name="id" required placeholder="RAD-1005" />
+                  <TextField label="Full name" name="name" required placeholder="Fictional name" />
+                  <TextField
+                    label="Date of birth"
+                    name="dob"
+                    type="date"
+                    required
+                    max={new Date().toISOString().slice(0, 10)}
+                  />
+                  <SelectField label="Sex" name="sex">
+                    <option value="X">X</option>
+                    <option value="F">F</option>
+                    <option value="M">M</option>
+                    <option value="Unspecified">Unspecified</option>
+                  </SelectField>
+                  <Button type="submit" variant="primary">
+                    Add patient
+                  </Button>
+                </form>
+              </Panel>
+
+              <Panel title="Fictional patient directory">
+                <TextField
+                  label="Search fictional patients"
+                  value={patientSearch}
+                  onChange={(e) => setPatientSearch(e.target.value)}
+                  placeholder="Name or patient ID"
+                />
+                <div className="patient-grid">
+                  {state.patients
+                    .filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(patientSearch.toLowerCase()))
+                    .map((p) => (
+                      <button
+                        type="button"
+                        className={selectedPatient === p.id ? 'patient selected' : 'patient'}
+                        key={p.id}
+                        onClick={() => setSelectedPatient(p.id)}
+                      >
+                        <span className="avatar">
+                          {p.name
+                            .split(' ')
+                            .map((x) => x[0])
+                            .join('')}
+                        </span>
+                        <strong>{p.name}</strong>
+                        <small>
+                          {p.id} · {p.dob}
+                        </small>
+                      </button>
+                    ))}
+                </div>
+                <h3 style={{ marginBottom: 12 }}>{activePatient?.name} · linked studies</h3>
+                <StudyTable
+                  patients={state.patients}
+                  studies={state.studies.filter((s) => s.patientId === selectedPatient)}
+                  onInspectStudy={setTimelineStudy}
+                  showSearch={false}
+                />
+              </Panel>
+            </div>
+          )}
+
+          {page === 'Orders' && (
+            <div className="stack">
+              <Panel
+                title="Create imaging order"
+                description="Request an imaging examination for a registered patient."
+              >
+                <form
+                  className="ui-form"
+                  onSubmit={(e) => {
+                    const form = e.currentTarget;
+                    const d = formData(e);
+                    void act({
+                      type: 'order',
+                      study: {
+                        id: `ST-${crypto.randomUUID().slice(0, 8)}`,
+                        patientId: d.patientId,
+                        modality: d.modality as Modality,
+                        examType: d.examType,
+                        indication: d.indication,
+                        priority: d.priority as Study['priority'],
+                        status: 'REQUESTED',
+                      },
+                    }).then((ok) => {
+                      if (ok) form.reset();
+                    });
+                  }}
+                >
+                  <SelectField label="Patient" name="patientId">
+                    {state.patients.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} · {p.id}
+                      </option>
+                    ))}
+                  </SelectField>
+                  <SelectField label="Modality" name="modality">
+                    <option value="CT">CT</option>
+                    <option value="MR">MR</option>
+                    <option value="XR">X-ray</option>
+                  </SelectField>
+                  <TextField label="Exam type" name="examType" required placeholder="CT Head" />
+                  <SelectField label="Priority" name="priority">
+                    <option value="ROUTINE">ROUTINE</option>
+                    <option value="URGENT">URGENT</option>
+                  </SelectField>
+                  <TextField
+                    label="Fictional indication"
+                    name="indication"
+                    wide
+                    required
+                    placeholder="Teaching scenario only"
+                  />
+                  <Button type="submit" variant="primary">
+                    Create order
+                  </Button>
+                </form>
+              </Panel>
+
+              <Panel title="All examinations">
+                <StudyTable
+                  patients={state.patients}
+                  studies={state.studies}
+                  onInspectStudy={setTimelineStudy}
+                />
+              </Panel>
+            </div>
+          )}
+
+          {page === 'Schedule' && (
+            <div className="stack">
+              <Panel
+                title="Schedule requested orders"
+                description="The matching scanner room is assigned automatically: CT-01, MR-01 or XR-01."
+                actions={
+                  <TextField
+                    label="Appointment (local time)"
+                    type="datetime-local"
+                    value={appointment}
+                    onChange={(e) => setAppointment(e.target.value)}
+                  />
+                }
+              >
+                <StudyTable
+                  patients={state.patients}
+                  studies={state.studies.filter((s) => s.status === 'REQUESTED')}
+                  actions={scheduleAction}
+                  onInspectStudy={setTimelineStudy}
+                />
+              </Panel>
+
+              <Panel title="Scheduled examinations">
+                <StudyTable
+                  patients={state.patients}
+                  studies={state.studies.filter((s) => s.status === 'SCHEDULED')}
+                  onInspectStudy={setTimelineStudy}
+                />
+              </Panel>
+            </div>
+          )}
+
+          {page === 'Modality' && (
+            <div className="stack">
+              <Panel
+                title="Acquisition console"
+                description="Query the scanner worklist, acquire a synthetic image, then send it to PACS."
+                actions={
+                  <div className="row">
+                    <SelectField
+                      label="Device"
+                      value={device}
+                      onChange={(e) => {
+                        setDevice(e.target.value);
+                        setQueried(false);
+                      }}
+                    >
+                      <option value="CT-01">CT-01</option>
+                      <option value="MR-01">MR-01</option>
+                      <option value="XR-01">XR-01</option>
+                    </SelectField>
+                    <TextField
+                      label="Filter by patient (optional)"
+                      value={mwlPatientFilter}
+                      onChange={(e) => setMwlPatientFilter(e.target.value)}
+                      placeholder="Name or ID..."
+                    />
+                    <Button
+                      variant="primary"
+                      onClick={() => {
+                        void act({ type: 'query', device });
+                        setQueried(true);
+                      }}
+                    >
+                      Query Worklist
+                    </Button>
+                  </div>
+                }
+              >
+                {queried ? (
+                  <StudyTable
+                    patients={state.patients}
+                    studies={state.studies.filter((s) => {
+                      if (s.assignedDevice !== device) return false;
+                      if (!['SCHEDULED', 'IN_PROGRESS', 'ACQUIRED', 'STORED'].includes(s.status)) return false;
+                      if (mwlPatientFilter.trim()) {
+                        const q = mwlPatientFilter.trim().toLowerCase();
+                        const pName = patientName(state.patients, s.patientId).toLowerCase();
+                        if (!s.patientId.toLowerCase().includes(q) && !pName.includes(q)) return false;
+                      }
+                      return true;
+                    })}
+                    actions={acquisitionAction}
+                    onInspectStudy={setTimelineStudy}
+                  />
+                ) : (
+                  <EmptyState title="Query this device’s worklist to begin.">
+                    Click “Query Worklist” to load scheduled patients for {device}.
+                  </EmptyState>
+                )}
+              </Panel>
+
+              <Panel
+                tone="warn"
+                title="Failure laboratory"
+                description="Deterministic faults block the next relevant operation. Resolve the fault, then retry that action."
+              >
+                <div className="row">
+                  {(['mismatch', 'pacsFailure'] as const).map((kind) => (
+                    <Button
+                      variant={state[kind] ? 'danger' : 'default'}
+                      key={kind}
+                      onClick={() => void act({ type: 'inject', kind, value: !state[kind] })}
+                    >
+                      {state[kind] ? 'Resolve' : 'Inject'}{' '}
+                      {kind === 'mismatch' ? 'patient-ID mismatch' : 'PACS transfer failure'}
+                    </Button>
+                  ))}
+                </div>
+                <small style={{ display: 'block', marginTop: 12 }}>
+                  Active:{' '}
+                  {state.mismatch ? 'Identity mismatch. ' : ''}
+                  {state.pacsFailure ? 'PACS transfer failure. ' : ''}
+                  {!state.mismatch && !state.pacsFailure ? 'None' : ''}
+                </small>
+              </Panel>
+            </div>
+          )}
+
+          {page === 'PACS' && (
+            <div className="stack">
+              <Panel
+                title="Image archive"
+                description="Archived synthetic studies ready for review in the viewer."
+              >
+                <StudyTable
+                  patients={state.patients}
+                  studies={state.studies.filter((s) => s.status === 'ARCHIVED' || s.status === 'STORED')}
+                  onInspectStudy={setTimelineStudy}
+                  actions={(s) =>
+                    s.status === 'ARCHIVED' ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          void act({ type: 'view', id: s.id });
+                          setViewerStudy(s);
+                        }}
+                      >
+                        Open viewer
+                      </Button>
+                    ) : (
+                      <Button size="sm" onClick={() => void act({ type: 'commit', id: s.id })}>
+                        Finalize archive
+                      </Button>
+                    )
+                  }
+                />
+              </Panel>
+            </div>
+          )}
+
+          {page === 'IHE Monitor' && (
+            <div className="stack">
+              <Panel
+                title="IHE Transaction Monitor (Explained)"
+                description="Every clinical action (registering a patient, ordering, scheduling, scanning, or archiving) generates a standard HL7 or DICOM message between two hospital actors. Click 'Inspect & Explain' on any row to see what it means and view the raw message."
+                actions={
+                  <div className="row">
+                    <SelectField
+                      label="Filter by IHE Step"
+                      value={transactionFilter}
+                      onChange={(e) => setTransactionFilter(e.target.value)}
+                    >
+                      {['All transactions', 'RAD-1', 'RAD-2', 'RAD-4', 'RAD-5', 'RAD-6', 'RAD-7', 'RAD-8', 'RAD-10', 'RAD-16'].map((t) => (
+                        <option key={t}>{t}</option>
+                      ))}
+                    </SelectField>
+                    <SelectField
+                      label="Filter by Standard"
+                      value={protocolFilter}
+                      onChange={(e) => setProtocolFilter(e.target.value)}
+                    >
+                      {[
+                        'All protocols',
+                        'HL7 v2.5.1',
+                        'HL7 v2-style',
+                        'DICOM MWL',
+                        'DICOM MPPS',
+                        'DICOM C-STORE',
+                        'DICOM Storage Commitment',
+                        'internal simulation',
+                      ].map((p) => (
+                        <option key={p}>{p}</option>
+                      ))}
+                    </SelectField>
+                    <SelectField
+                      label="Status"
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                    >
+                      <option>All statuses</option>
+                      <option>SUCCESS</option>
+                      <option>FAILED</option>
+                    </SelectField>
+                    {mode === 'server' && (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          const next = !streamPaused;
+                          setStreamPaused(next);
+                          remoteEngine.setPaused(next);
+                        }}
+                      >
+                        {streamPaused ? 'Resume Live Updates' : 'Pause Live Updates'}
+                      </Button>
+                    )}
+                  </div>
+                }
+              >
+                <Tabs
+                  label="Monitor visualization mode"
+                  active={monitorView}
+                  onChange={(id) => setMonitorView(id as 'table' | 'sequence')}
+                  items={[
+                    { id: 'table', label: `1. Explained Message Log (${filteredEvents.length})` },
+                    { id: 'sequence', label: '2. Visual Actor Flow Diagram' },
+                  ]}
+                />
+
+                {monitorView === 'sequence' ? (
+                  <SequenceDiagram events={filteredEvents} onSelectEvent={setDetailEvent} />
+                ) : (
+                  <div className="ui-table-wrap">
+                    <table className="ui-table">
+                      <thead>
+                        <tr>
+                          <th>Time</th>
+                          <th>IHE Code</th>
+                          <th>What Happened</th>
+                          <th>Who Talked to Whom (Actors)</th>
+                          <th>Standard Used</th>
+                          <th>Status</th>
+                          <th>Details</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredEvents.map((e) => {
+                          const exp = e.transaction ? TRANSACTION_EXPLANATIONS[e.transaction] : undefined;
+                          return (
+                            <tr key={e.id}>
+                              <td className="mono">{new Date(e.timestamp).toLocaleTimeString()}</td>
+                              <td>
+                                <Badge tone="info">{e.transaction ?? 'INTERNAL'}</Badge>
+                              </td>
+                              <td style={{ maxWidth: 360 }}>
+                                <strong>{e.operation}</strong>
+                                <small>{exp?.summary ?? (e.studyId ? `Study ${e.studyId}` : 'Department exchange')}</small>
+                              </td>
+                              <td>
+                                <strong>{e.actorFrom}</strong>
+                                <small>→ {e.actorTo}</small>
+                              </td>
+                              <td>
+                                <Badge tone="brand">{e.protocol}</Badge>
+                                <small>{e.mode === 'network' ? 'Live TCP Server' : 'Browser Simulator'}</small>
+                              </td>
+                              <td>
+                                <Badge tone={e.status === 'FAILED' ? 'danger' : 'ok'}>{e.status}</Badge>
+                                {e.resolved && <small>Resolved</small>}
+                              </td>
+                              <td>
+                                <Button size="sm" onClick={() => setDetailEvent(e)}>
+                                  Inspect & Explain
+                                </Button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {!filteredEvents.length && (
+                      <EmptyState title="No messages recorded yet.">
+                        Run the guided demo or perform an action to see explained HL7 and DICOM messages here.
+                      </EmptyState>
+                    )}
+                  </div>
+                )}
+              </Panel>
+            </div>
+          )}
+
+          {page === 'Network & IHE' && (
+            <NetworkSettingsPanel
+              serverBaseUrl={remoteEngine.baseUrl}
+              mode={mode}
+              onToggleMode={(next) => void handleToggleMode(next)}
+            />
+          )}
+
+          {page === 'Demo Guide' && (
+            <div className="stack">
+              <Panel
+                tone="info"
+                title={
+                  step < 0
+                    ? 'One examination. Eight connected IHE stages.'
+                    : `${(review ?? step) + 1} / 8 · ${DEMO_TECHNICAL_STAGES[review ?? step]}`
+                }
+                description={
+                  step < 0
+                    ? 'Follow Alex Morgan’s CT Head examination from patient identity to archived DICOM study.'
+                    : LESSONS[review ?? step]
+                }
+              >
+                <div className="row">
+                  <Button
+                    disabled={step < 0}
+                    onClick={() => {
+                      setPlaying(false);
+                      setReview(Math.max(0, (review ?? step) - 1));
+                    }}
+                  >
+                    Previous explanation
+                  </Button>
+                  <Button disabled={step >= 7} onClick={() => void demoNext()}>
+                    Next step
+                  </Button>
+                  <Button variant="primary" disabled={step >= 7} onClick={() => setPlaying(!playing)}>
+                    {playing ? <Pause size={15} /> : <Play size={15} />} {playing ? 'Pause' : 'Play demo'}
+                  </Button>
+                </div>
+                <small style={{ display: 'block', marginTop: 12 }}>
+                  Previous reviews the explanation; completed state is retained. Reset Demo restarts the workflow.
+                </small>
+              </Panel>
+
+              <Panel title="A 3–5 minute teaching walkthrough (with IHE SWF.b mapping)">
+                <ol className="guide">
+                  {DEMO_TECHNICAL_STAGES.map((s, i) => (
+                    <li key={s}>
+                      <strong>{s}</strong>
+                      <p>{LESSONS[i]}</p>
+                    </li>
+                  ))}
+                </ol>
+                <Banner tone="info">
+                  Failure demonstration: pause before Acquisition, open Modality, inject patient-ID mismatch, and click Start Acquisition. Inspect the failed event in IHE Monitor, resolve the mismatch, and retry. For transfer recovery, inject PACS failure before Send to PACS.
+                </Banner>
+              </Panel>
+            </div>
+          )}
+
+          <footer>
+            Educational prototype · Radiology workflow simulator · No clinical use · No certified interoperability
+          </footer>
+        </main>
+      </div>
+
+      {detailEvent && (
+        <EventInspectorDrawer
+          event={detailEvent}
+          study={state.studies.find((s) => s.id === detailEvent.studyId)}
+          onClose={() => setDetailEvent(null)}
+        />
+      )}
+
+      {timelineStudy && (
+        <Overlay
+          kind="drawer"
+          label={`Study Progress ${timelineStudy.id}`}
+          onClose={() => setTimelineStudy(null)}
+        >
+          <OverlayHeader
+            eyebrow={<StudyStatusBadge status={timelineStudy.status} />}
+            title={`${timelineStudy.examType} · ${timelineStudy.id}`}
+            subtitle={`${patientName(state.patients, timelineStudy.patientId)} (${timelineStudy.patientId})`}
+            onClose={() => setTimelineStudy(null)}
+            closeLabel="Close study progress"
+          />
+          <div className="stack">
+            <StudyTimeline study={timelineStudy} showTechnical={isTechnicalPage} />
+            <div className="ui-panel" style={{ padding: 14 }}>
+              <h3 style={{ marginBottom: 10 }}>Examination Summary</h3>
+              <DefinitionList
+                items={[
+                  ['Patient', `${patientName(state.patients, timelineStudy.patientId)} (${timelineStudy.patientId})`],
+                  ['Modality & Exam', `${timelineStudy.modality} · ${timelineStudy.examType}`],
+                  ['Clinical Indication', timelineStudy.indication],
+                  ['Priority', timelineStudy.priority],
+                  ['Assigned Room', timelineStudy.assignedDevice || 'Unassigned'],
+                  ['Scheduled Time', timelineStudy.scheduledAt ? new Date(timelineStudy.scheduledAt).toLocaleString() : 'Not scheduled yet'],
+                ]}
+              />
+            </div>
+          </div>
+        </Overlay>
+      )}
+
+      {viewerStudy && (
+        <DicomViewerModal
+          study={viewerStudy}
+          patient={state.patients.find((p) => p.id === viewerStudy.patientId)}
+          onClose={() => setViewerStudy(null)}
+        />
+      )}
+    </div>
+  );
+}

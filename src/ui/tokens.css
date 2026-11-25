@@ -1,0 +1,75 @@
+/* Design tokens. Components only use these variables, never raw colours. */
+:root {
+  --font: 'Inter', 'Segoe UI', system-ui, -apple-system, Arial, sans-serif;
+  --mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px;
+  --radius-sm: 4px; --radius: 8px; --radius-lg: 12px;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 28px;
+  --sidebar-w: 248px;
+
+  --bg: #f4f7fb;
+  --surface: #ffffff;
+  --surface-2: #eef3f8;
+  --surface-sunken: #e8eef4;
+  --border: #d9e1ea;
+  --border-strong: #b9c7d6;
+  --text: #172940;
+  --text-muted: #55697d;
+  --text-faint: #7b8da0;
+
+  --brand: #087e99;
+  --brand-hover: #066a82;
+  --brand-contrast: #ffffff;
+  --brand-soft: #e1f3f5;
+  --brand-ink: #076378;
+
+  --nav-bg: #101f34;
+  --nav-text: #aec0d3;
+  --nav-active-bg: #173a4c;
+  --nav-active-text: #8ce5ed;
+
+  --ok: #1f7a5c; --ok-soft: #e4f4ed;
+  --warn: #8a5a0d; --warn-soft: #fff1d6;
+  --danger: #b3332d; --danger-soft: #fdeceb;
+  --info: #3d68ad; --info-soft: #e8effb;
+  --neutral-soft: #eceff3;
+
+  --focus: #00a4bd;
+  --shadow: 0 1px 2px rgb(16 31 52 / 8%), 0 8px 24px rgb(16 31 52 / 6%);
+  --overlay: rgb(7 20 35 / 60%);
+  --code-bg: #101f34;
+  --code-text: #c9e3ed;
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --bg: #0c1622;
+  --surface: #13202f;
+  --surface-2: #192a3c;
+  --surface-sunken: #0f1b29;
+  --border: #25384c;
+  --border-strong: #3a526b;
+  --text: #e3edf6;
+  --text-muted: #a2b5c7;
+  --text-faint: #7f93a7;
+  --brand: #2cb4cc;
+  --brand-hover: #4cc4d9;
+  --brand-contrast: #06222b;
+  --brand-soft: #123a45;
+  --brand-ink: #8ce5ed;
+  --nav-bg: #0a131e;
+  --nav-active-bg: #12303f;
+  --ok: #5fd0a3; --ok-soft: #123629;
+  --warn: #f0be6b; --warn-soft: #3a2c10;
+  --danger: #ff8d85; --danger-soft: #3e1b19;
+  --info: #8db4f2; --info-soft: #1b2c47;
+  --neutral-soft: #223244;
+  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 30%);
+  --overlay: rgb(0 0 0 / 70%);
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

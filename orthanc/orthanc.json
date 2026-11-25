@@ -1,0 +1,24 @@
+{
+  "Name": "RadFlow Educational Test PACS (Synthetic Data Only)",
+  "StorageDirectory": "/var/lib/orthanc/db",
+  "IndexDirectory": "/var/lib/orthanc/db",
+  "RemoteAccessAllowed": true,
+  "AuthenticationEnabled": true,
+  "RegisteredUsers": {
+    "radflow": "radflow-dev-only"
+  },
+  "DicomServerEnabled": true,
+  "DicomAet": "ORTHANC",
+  "DicomCheckCalledAet": false,
+  "DicomPort": 4242,
+  "DefaultEncoding": "Utf8",
+  "UnknownSopClassAccepted": false,
+  "DicomModalities": {
+    "RADFLOW_SCU": ["RADFLOW_SCU", "host.docker.internal", 11112],
+    "CT-01": ["CT-01", "host.docker.internal", 11112],
+    "MR-01": ["MR-01", "host.docker.internal", 11112],
+    "XR-01": ["XR-01", "host.docker.internal", 11112]
+  },
+  "HttpPort": 8042,
+  "HttpDescribeErrors": true
+}
