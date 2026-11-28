@@ -152,6 +152,40 @@ export function NetworkSettingsPanel({
     }
   }
 
+  async function runWiaDicomWebTest() {
+    setBusy(true);
+    try {
+      const res = await fetch(`${serverBaseUrl}/api/dicomweb/studies`);
+      const data = await res.json();
+      setDiagnosticLog(
+        `What happened: Queried PACS over RESTful DICOMweb QIDO-RS [IHE WIA Profile — GET /api/dicomweb/studies].\nResult: Returned ${Array.isArray(data) ? data.length : 0} archived DICOM study JSON metadata object(s).\n\n${JSON.stringify(data, null, 2)}`,
+      );
+      notify(`IHE WIA QIDO-RS returned ${Array.isArray(data) ? data.length : 0} studies`, 'success');
+    } catch (err) {
+      setDiagnosticLog(`WIA DICOMweb Error: ${(err as Error).message}`);
+      notify('WIA DICOMweb query failed', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runPixPdqTest() {
+    setBusy(true);
+    try {
+      const res = await fetch(`${serverBaseUrl}/api/iti/pix-pdq?name=Alex`);
+      const data = await res.json();
+      setDiagnosticLog(
+        `What happened: Executed IHE ITI Patient Demographics Query [PDQ ITI-21 / PIX ITI-9 — GET /api/iti/pix-pdq?name=Alex].\nResult: Matched ${data.matches?.length ?? 0} patient record(s) across assigning authorities.\n\n${JSON.stringify(data, null, 2)}`,
+      );
+      notify(`IHE PDQ [ITI-21] returned ${data.matches?.length ?? 0} match(es)`, 'success');
+    } catch (err) {
+      setDiagnosticLog(`PIX/PDQ Error: ${(err as Error).message}`);
+      notify('PIX/PDQ query failed', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="stack">
       <Panel
@@ -312,6 +346,12 @@ export function NetworkSettingsPanel({
             </Button>
             <Button size="sm" disabled={busy} onClick={runHl7Ping}>
               3. Test HL7 Message (MLLP)
+            </Button>
+            <Button size="sm" disabled={busy} onClick={runWiaDicomWebTest}>
+              4. Test WIA DICOMweb (QIDO-RS)
+            </Button>
+            <Button size="sm" disabled={busy} onClick={runPixPdqTest}>
+              5. Test ITI PIX / PDQ Query
             </Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => runEcho('orthanc')}>
               <Server size={13} /> Optional: Ping External Orthanc (:4242)

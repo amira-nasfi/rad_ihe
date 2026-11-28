@@ -1,13 +1,22 @@
 /**
- * RadFlow domain model (state version 2).
+ * RadFlow domain model (state version 2 — Phases 0–6 complete).
  *
- * The model follows the SWF.b "real world" model (RAD TF-1: 34.4.1):
- *   Patient -> Placer Order -> Filler Order (= Imaging Service Request, Accession Number)
- *           -> Requested Procedure (Study Instance UID) -> Scheduled Procedure Step(s)
- *   and, per acquisition, a Performed Procedure Step.
- * It is an educational model and makes no IHE conformance claim.
+ * The model follows the SWF.b "real world" model (RAD TF-1: 34.4.1) plus
+ * Phase 5 (PIR/PAM patient reconciliation, order cancel/reschedule, MPPS discontinuation,
+ * IOCM image rejection, RAD-11/14/16 & WIA retrieval) and Phase 6 (CT, ATNA audit trail, IUA auth).
+ * It is an educational model and makes no clinical conformance claim.
  */
-export type Status = 'REQUESTED' | 'SCHEDULED' | 'IN_PROGRESS' | 'ACQUIRED' | 'STORED' | 'ARCHIVED';
+export type Status =
+  | 'REQUESTED'
+  | 'SCHEDULED'
+  | 'IN_PROGRESS'
+  | 'ACQUIRED'
+  | 'STORED'
+  | 'ARCHIVED'
+  | 'CANCELLED'
+  | 'DISCONTINUED'
+  | 'REJECTED';
+
 export type Modality = 'CT' | 'MR' | 'XR';
 export type Priority = 'ROUTINE' | 'URGENT';
 export type Protocol =
@@ -18,6 +27,11 @@ export type Protocol =
   | 'DICOM C-STORE'
   | 'DICOM Storage Commitment'
   | 'DICOM C-ECHO'
+  | 'DICOM Q/R'
+  | 'DICOM KOS (IOCM)'
+  | 'DICOMweb (WIA)'
+  | 'IHE ATNA Audit'
+  | 'IHE PIX/PDQ'
   | 'internal simulation';
 
 export type PatientIdentifier = { id: string; issuer: string };
@@ -29,6 +43,10 @@ export type Patient = {
   dob: string;
   sex: string;
   otherIds?: PatientIdentifier[];
+  /** True when registered as an emergency unidentified/trauma patient (PIR/PAM). */
+  temporary?: boolean;
+  /** Set when this temporary/duplicate record has been merged into a surviving patient ID. */
+  mergedInto?: string;
 };
 
 export type ScheduledStep = {
@@ -47,8 +65,18 @@ export type PerformedStep = {
   status: PpsStatus;
   startedAt: string;
   endedAt?: string;
+  /** Discontinuation reason when status === 'DISCONTINUED' (PPS Exception Management Option). */
+  discontinueReason?: string;
   /** SOP Instance UIDs of images referenced by the completed step. */
   instances: string[];
+};
+
+export type IocmRejectionNote = {
+  kosSopInstanceUid: string;
+  reasonCode: string;
+  reasonTitle: string;
+  comment: string;
+  rejectedAt: string;
 };
 
 export type Study = {
@@ -69,6 +97,9 @@ export type Study = {
   scheduledAt?: string;
   imageId?: string;
   acquiredAt?: string;
+  cancelReason?: string;
+  discontinueReason?: string;
+  rejection?: IocmRejectionNote;
   scheduledSteps: ScheduledStep[];
   performedSteps: PerformedStep[];
 };
@@ -89,13 +120,30 @@ export type InteropEvent = {
   studyId?: string;
   payload: string;
   resolved?: boolean;
-  /** IHE RAD transaction identifier, for example RAD-5. */
+  /** IHE RAD / ITI transaction identifier, for example RAD-5 or ITI-30. */
   transaction?: string;
   /** `network` events came over a real socket; `simulated` events are in-process. */
   mode?: EventMode;
-  /** The encoded message as sent or received (HL7 ER7 text, DICOM dump). */
+  /** The encoded message as sent or received (HL7 ER7 text, DICOM dump, RFC 5424 Syslog XML). */
   raw?: string;
   remote?: string;
+};
+
+export type AtnaAuditRecord = {
+  id: string;
+  timestamp: string;
+  eventIdCode: string;
+  eventIdDisplay: string;
+  actionCode: 'C' | 'R' | 'U' | 'D' | 'E';
+  outcome: '0' | '4' | '8';
+  userId: string;
+  userRole: string;
+  sourceNode: string;
+  destinationNode: string;
+  patientId?: string;
+  studyInstanceUid?: string;
+  transaction?: string;
+  syslogXml: string;
 };
 
 export type State = {
@@ -103,6 +151,7 @@ export type State = {
   patients: Patient[];
   studies: Study[];
   events: InteropEvent[];
+  audits?: AtnaAuditRecord[];
   mismatch: boolean;
   pacsFailure: boolean;
 };
@@ -113,6 +162,8 @@ export type ActionMeta = {
   protocol?: Protocol;
   raw?: string;
   remote?: string;
+  userId?: string;
+  userRole?: string;
   /** Extra structured content merged into the event payload. */
   payload?: Record<string, unknown>;
 };
@@ -121,10 +172,18 @@ export type ActionBody =
   | { type: 'verify'; patientId: string }
   | { type: 'view'; id: string }
   | { type: 'register'; patient: Omit<Patient, 'issuer'> & { issuer?: string } }
-  | { type: 'order'; study: NewStudy }
+  | { type: 'registerTrauma'; tempId?: string; alias?: string }
+  | { type: 'updatePatient'; patient: Omit<Patient, 'issuer'> & { issuer?: string } }
+  | { type: 'mergePatients'; survivingId: string; subsumedId: string }
+  | { type: 'order'; study: NewStudy; steps?: string[] }
+  | { type: 'cancelOrder'; id: string; reason: string }
   | { type: 'schedule'; id: string; device: string; at: string }
+  | { type: 'reschedule'; id: string; device: string; at: string }
   | { type: 'query'; device: string }
   | { type: 'start' | 'complete' | 'store' | 'commit' | 'archive'; id: string }
+  | { type: 'discontinue'; id: string; reason: string }
+  | { type: 'rejectImage'; id: string; reasonCode: string; reasonTitle: string; comment?: string }
+  | { type: 'availabilityQuery'; id: string }
   | { type: 'inject'; kind: 'mismatch' | 'pacsFailure'; value: boolean };
 
 export type Action = ActionBody & { meta?: ActionMeta };

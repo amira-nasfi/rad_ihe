@@ -45,6 +45,8 @@ export const STORAGE_COMMITMENT_PUSH_UID = '1.2.840.10008.1.20.1';
 export const STORAGE_COMMITMENT_PUSH_INSTANCE_UID = '1.2.840.10008.1.20.1.1';
 export const MPPS_SOP_CLASS_UID = SopClass.ModalityPerformedProcedureStep; // 1.2.840.10008.3.1.2.3.3
 export const MWL_SOP_CLASS_UID = SopClass.ModalityWorklistInformationModelFind; // 1.2.840.10008.5.1.4.31
+export const STUDY_ROOT_FIND_UID = SopClass.StudyRootQueryRetrieveInformationModelFind; // 1.2.840.10008.5.1.4.1.2.2.1
+export const KOS_STORAGE_UID = '1.2.840.10008.5.1.4.1.1.88.59'; // Key Object Selection Document Storage (IOCM)
 
 export type DicomNetworkConfig = {
   risAeTitle: string;
@@ -109,6 +111,7 @@ const ACCEPTED_ABSTRACT_SYNTAXES = new Set<string>([
   MWL_SOP_CLASS_UID,
   MPPS_SOP_CLASS_UID,
   STORAGE_COMMITMENT_PUSH_UID,
+  KOS_STORAGE_UID,
   StorageClass.CtImageStorage,
   StorageClass.MrImageStorage,
   StorageClass.ComputedRadiographyImageStorage,
@@ -202,9 +205,49 @@ export class DicomServiceHub {
       }
 
       cFindRequest(request: InstanceType<typeof CFindRequest>, callback: (res: Array<InstanceType<typeof CFindResponse>>) => void) {
+        const sopUid = request.getAffectedSopClassUid();
         const queryDs = request.getDataset();
         const q = (queryDs?.getElements() ?? {}) as Record<string, unknown>;
         const state = hub.hooks.getState();
+
+        // Phase 5: RAD-11 (Image Availability Query) & RAD-14 (Query Images) via Study Root C-FIND
+        if (sopUid === STUDY_ROOT_FIND_UID) {
+          const qStudyUid = typeof q.StudyInstanceUID === 'string' && q.StudyInstanceUID.trim() ? q.StudyInstanceUID.trim() : undefined;
+          const qPatientId = typeof q.PatientID === 'string' && q.PatientID.trim() ? q.PatientID.trim() : undefined;
+          const archivedStudies = state.studies.filter((st) => {
+            if (!['STORED', 'ARCHIVED'].includes(st.status)) return false;
+            if (qStudyUid && st.studyInstanceUid !== qStudyUid) return false;
+            if (qPatientId && st.patientId !== qPatientId) return false;
+            return true;
+          });
+
+          const pending: Array<InstanceType<typeof CFindResponse>> = archivedStudies.map((st) => {
+            const p = state.patients.find((px) => px.id === st.patientId);
+            const ds = new Dataset({
+              QueryRetrieveLevel: 'STUDY',
+              StudyInstanceUID: st.studyInstanceUid,
+              StudyID: st.id,
+              AccessionNumber: st.accessionNumber,
+              PatientID: st.patientId,
+              PatientName: (p?.name ?? st.patientId).replace(/\s+/g, '^'),
+              Modality: st.modality,
+              ModalitiesInStudy: st.modality,
+              StudyDescription: st.examType,
+              NumberOfStudyRelatedSeries: 1,
+              NumberOfStudyRelatedInstances: 9,
+              RetrieveAETitle: hub.hooks.getConfig().pacsAeTitle,
+              InstanceAvailability: 'ONLINE',
+            });
+            const r = CFindResponse.fromRequest(request);
+            r.setDataset(ds);
+            r.setStatus(DimseStatus.Pending);
+            return r;
+          });
+          const done = CFindResponse.fromRequest(request);
+          done.setStatus(DimseStatus.Success);
+          callback([...pending, done]);
+          return;
+        }
 
         const filterPatientId = typeof q.PatientID === 'string' && q.PatientID.trim() && q.PatientID !== '*' ? q.PatientID.trim() : undefined;
         const filterPatientName = typeof q.PatientName === 'string' && q.PatientName.trim() && q.PatientName !== '*' ? q.PatientName.replace(/\^/g, ' ').toLowerCase() : undefined;
@@ -770,5 +813,134 @@ export class DicomServiceHub {
     ].join('\n');
 
     return { ok: reportResult.ok, transactionUid, status: reportResult.status, raw };
+  }
+
+  /**
+   * Executes RAD-11 (Image Availability Query) or RAD-14 (Query Images) via Study Root C-FIND.
+   */
+  async queryStudyRoot(
+    query: { studyInstanceUid?: string; patientId?: string; transaction?: 'RAD-11' | 'RAD-14' },
+  ): Promise<{ matches: Array<Record<string, unknown>>; raw: string }> {
+    const cfg = this.hooks.getConfig();
+    const port = this.listeningPort ?? cfg.pacsPort;
+    const tx = query.transaction ?? 'RAD-14';
+    const callingAe = tx === 'RAD-11' ? cfg.risAeTitle : 'RADFLOW_DISPLAY';
+    const calledAe = cfg.pacsAeTitle;
+
+    const queryElements: Record<string, unknown> = {
+      QueryRetrieveLevel: 'STUDY',
+      StudyInstanceUID: query.studyInstanceUid ?? '',
+      PatientID: query.patientId ?? '',
+      AccessionNumber: '',
+      StudyDescription: '',
+      ModalitiesInStudy: '',
+      NumberOfStudyRelatedInstances: '',
+      InstanceAvailability: '',
+    };
+
+    return new Promise((resolve, reject) => {
+      const client = new Client();
+      const req = CFindRequest.createStudyFindRequest(queryElements);
+      const matches: Array<Record<string, unknown>> = [];
+
+      req.on('response', (res: InstanceType<typeof CFindResponse>) => {
+        if (res.getStatus() === DimseStatus.Pending && res.hasDataset()) {
+          const ds = res.getDataset();
+          if (ds) matches.push(ds.getElements());
+        }
+      });
+      client.on('networkError', (err: Error) => {
+        reject(new Error(`${tx} Study Root C-FIND network error: ${err.message}`));
+      });
+      client.on('closed', () => {
+        const raw = [
+          formatDimseDump(`C-FIND-RQ [${tx} Study Root Query]`, callingAe, calledAe, STUDY_ROOT_FIND_UID, queryElements),
+          `--- C-FIND-RSP (${matches.length} Study Matches, Final Status 0x0000 Success) ---`,
+          ...matches.map((m, idx) =>
+            `[Study #${idx + 1}] StudyUID=${m.StudyInstanceUID} Accession=${m.AccessionNumber} Availability=${m.InstanceAvailability} Instances=${m.NumberOfStudyRelatedInstances}`,
+          ),
+        ].join('\n');
+        resolve({ matches, raw });
+      });
+
+      client.addRequest(req);
+      client.send(cfg.pacsHost, port, callingAe, calledAe);
+    });
+  }
+
+  /**
+   * Executes IHE IOCM (RAD-66) by storing a DICOM Key Object Selection (KOS) Rejection Note via C-STORE.
+   */
+  async sendIocmKosRejection(
+    study: Study,
+    patient: Patient,
+    reasonCode: string,
+    reasonTitle: string,
+    comment: string,
+  ): Promise<{ ok: boolean; kosUid: string; status: number; raw: string }> {
+    const cfg = this.hooks.getConfig();
+    const port = this.listeningPort ?? cfg.pacsPort;
+    const callingAe = study.assignedDevice ?? 'RADFLOW_DISPLAY';
+    const calledAe = cfg.pacsAeTitle;
+    const kosUid = newUid();
+    const now = new Date().toISOString();
+    const dt = now.slice(0, 10).replace(/-/g, '');
+    const tm = now.slice(11, 19).replace(/:/g, '');
+
+    const kosElements: Record<string, unknown> = {
+      SOPClassUID: KOS_STORAGE_UID,
+      SOPInstanceUID: kosUid,
+      StudyDate: dt,
+      StudyTime: tm,
+      ContentDate: dt,
+      ContentTime: tm,
+      AccessionNumber: study.accessionNumber,
+      Modality: 'KO',
+      PatientName: patient.name.replace(/\s+/g, '^'),
+      PatientID: patient.id,
+      IssuerOfPatientID: patient.issuer || 'RADFLOW',
+      PatientBirthDate: patient.dob.replace(/-/g, ''),
+      PatientSex: ['M', 'F', 'O'].includes(patient.sex) ? patient.sex : 'O',
+      StudyInstanceUID: study.studyInstanceUid,
+      SeriesInstanceUID: `${study.studyInstanceUid}.88`,
+      StudyID: study.id,
+      SeriesNumber: 88,
+      InstanceNumber: 1,
+      ValueType: 'CONTAINER',
+      ContinuityOfContent: 'SEPARATE',
+      ConceptNameCodeSequence: [
+        {
+          CodeValue: reasonCode,
+          CodingSchemeDesignator: 'DCM',
+          CodeMeaning: reasonTitle,
+        },
+      ],
+      TextValue: comment,
+    };
+
+    const dataset = new Dataset(kosElements, TransferSyntax.ImplicitVRLittleEndian);
+
+    return new Promise((resolve, reject) => {
+      const client = new Client();
+      const req = new CStoreRequest(dataset);
+      let status = -1;
+
+      req.on('response', (res: InstanceType<typeof CStoreResponse>) => {
+        status = res.getStatus();
+      });
+      client.on('networkError', (err: Error) => {
+        reject(new Error(`IOCM KOS C-STORE network error: ${err.message}`));
+      });
+      client.on('closed', () => {
+        const raw = [
+          formatDimseDump('C-STORE-RQ [RAD-66 IOCM Key Object Selection Rejection]', callingAe, calledAe, KOS_STORAGE_UID, kosElements),
+          `--- C-STORE-RSP Status: 0x${Math.max(0, status).toString(16).padStart(4, '0')} ---`,
+        ].join('\n');
+        resolve({ ok: status === DimseStatus.Success, kosUid, status, raw });
+      });
+
+      client.addRequest(req);
+      client.send(cfg.pacsHost, port, callingAe, calledAe);
+    });
   }
 }

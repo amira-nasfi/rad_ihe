@@ -14,8 +14,14 @@ export class RemoteEngine implements Engine {
   private eventSource: EventSource | null = null;
   public connected = false;
   public paused = false;
+  public accessToken: string | null = null;
 
   constructor(public readonly baseUrl = 'http://127.0.0.1:3001') {}
+
+  setAccessToken(token: string | null) {
+    this.accessToken = token;
+    this.notifyListeners();
+  }
 
   async connect(): Promise<boolean> {
     try {
@@ -82,9 +88,11 @@ export class RemoteEngine implements Engine {
   }
 
   async dispatch(action: Action): Promise<void> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.accessToken) headers.Authorization = `Bearer ${this.accessToken}`;
     const res = await fetch(`${this.baseUrl}/api/actions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(action),
     });
     const data = await res.json();

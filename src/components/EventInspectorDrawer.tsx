@@ -59,6 +59,26 @@ export const TRANSACTION_EXPLANATIONS: Record<string, { title: string; summary: 
     title: 'RAD-16 · Retrieve & View Study',
     summary: 'The Image Display (Viewer) opens the archived study from the PACS Image Archive for review.',
   },
+  'RAD-11': {
+    title: 'RAD-11 · Image Availability Query (DICOM Study Root C-FIND)',
+    summary: 'The RIS queries the PACS Image Manager to verify whether the acquired DICOM instances for a study are stored and available online.',
+  },
+  'RAD-12': {
+    title: 'RAD-12 / ITI-30 · Patient Update & Merge (HL7 ADT^A08 / ADT^A40)',
+    summary: 'Updates patient demographics or merges a temporary trauma record (PIR/PAM) into the patient’s permanent identity, reconciling all linked imaging studies.',
+  },
+  'RAD-13': {
+    title: 'RAD-13 · Procedure Update / Reschedule (HL7 OMI^O23)',
+    summary: 'The RIS notifies the PACS Image Manager that a previously scheduled procedure has been updated or rescheduled.',
+  },
+  'RAD-14 / RAD-16': {
+    title: 'RAD-14 & RAD-16 · Query & Retrieve Images (DICOM C-FIND / WIA WADO-RS)',
+    summary: 'The Image Display queries PACS for the study metadata (RAD-14) and retrieves the archived images for viewing (RAD-16).',
+  },
+  'RAD-66': {
+    title: 'RAD-66 · Imaging Object Rejected (IHE IOCM Key Object Selection)',
+    summary: 'A technologist or radiologist flags a flawed or misidentified study using a DICOM Key Object Selection (KOS) Rejection Note so PACS hides it from clinical use.',
+  },
 };
 
 function buildSynthesizedWireText(ev: InteropEvent): string {

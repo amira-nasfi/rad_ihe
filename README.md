@@ -13,8 +13,8 @@
 
 1. [Project Overview & Dual-Engine Architecture](#1-project-overview--dual-engine-architecture)
 2. [How to Run the Project (Frontend, Backend & Optional Orthanc PACS)](#2-how-to-run-the-project-frontend-backend--optional-orthanc-pacs)
-3. [What Has Been Completed (Phases 0–4 & UI Tracks U0–U2)](#3-what-has-been-completed-phases-04--ui-tracks-u0u2)
-4. [What Remains Undone / Next Stages (Phases 5–6 & UI Tracks U3–U4)](#4-what-remains-undone--next-stages-phases-56--ui-tracks-u3u4)
+3. [What Has Been Completed (Phases 0–6 & UI Tracks U0–U4)](#3-what-has-been-completed-phases-06--ui-tracks-u0u4)
+4. [Clinical Deployment Gate & Future Extensions](#4-clinical-deployment-gate--future-extensions)
 5. [IHE Profiles, Actors & Transactions Implemented](#5-ihe-profiles-actors--transactions-implemented)
 6. [Repository Structure](#6-repository-structure)
 7. [Colleague & Developer Guides](#7-colleague--developer-guides)
@@ -91,7 +91,7 @@ npm run build
 
 ---
 
-## 3. What Has Been Completed (Phases 0–4 & UI Tracks U0–U2)
+## 3. What Has Been Completed (Phases 0–6 & UI Tracks U0–U4)
 
 | Phase / Track | Status | Summary of Completed Work |
 |---|---|---|
@@ -100,40 +100,17 @@ npm run build
 | **Phase 2 — Real DICOM DIMSE Networking (`dcmjs-dimse`)** | ✅ **Done** | Built `server/dicomHub.ts` implementing an embedded multi-service DIMSE SCP & SCU client: **`C-ECHO`** Verification, **`RAD-5` Modality Worklist (`C-FIND`)** supporting both *Broad* and *Patient-Based* queries, **`RAD-6` & `RAD-7` MPPS (`N-CREATE` & `N-SET`)** with configurable **PPS Manager** forwarding (`RAD TF-1: 34.1.1.5`), **`RAD-8` Modality Images Stored (`C-STORE`)**, and **`RAD-10` Storage Commitment Push Model (`N-ACTION` + `N-EVENT-REPORT`)** supporting `ACQUIRED → STORED → ARCHIVED`. |
 | **Phase 3 — HL7 v2.5.1 MLLP Integration Engine** | ✅ **Done** | Built `server/hl7Engine.ts` with raw TCP MLLP framing (`0x0B ... 0x1C 0x0D`), retry semantics, an outbound Dead-Letter Queue (DLQ), structural HL7 v2.5.1 validation, `MSA` (`AA`/`AE`/`AR`) + `ERR` acknowledgement generation, and message builders for **`RAD-1`** (`ADT^A04`), **`RAD-12`** (`ADT^A08` & `ADT^A40` Merge), **`RAD-2` / `RAD-3`** (`OMG^O19`), and **`RAD-4` / `RAD-13`** (`OMI^O23` with the `IPC` segment targeting the Image Manager). |
 | **Phase 4 — Official IHE Mapping & Draft Integration Statement** | ✅ **Done** | Researched the official IHE RAD TF Rev. 23.0 & ITI TF Rev. 20.0 volumes. Corrected the V0 mapping misconceptions (`RAD-4` targets the Image Manager rather than the modality; MPPS routes through the PPS Manager; `RAD-10` Storage Commitment precedes final archival). Authored `docs/IHE_PROFILES.md`, `docs/IHE_ITI_PROFILES.md`, `docs/IHE_SWF_MAPPING.md`, and `docs/IHE_INTEGRATION_STATEMENT.md`. |
-| **UI Tracks U0, U1, U2 & Custom DICOM Viewer** | ✅ **Done** | Built a token-based design system (`src/ui/`), dark/light theme support, hash deep-linking, an **Active View Role Switcher**, a per-study 6-stage progress timeline (`StudyTimeline.tsx`), an explained **IHE Monitor** with line-by-line HL7 breakdowns and a visual **Actor Sequence Diagram** (`EventInspectorDrawer.tsx`, `SequenceDiagram.tsx`), a live **Network & IHE** diagnostic console (`NetworkSettingsPanel.tsx`), and a custom HTML5 Canvas **Study Viewer** (`DicomViewerModal.tsx`) featuring multi-slice scrolling, contrast presets, brightness/contrast sliders, color inversion, millimeter distance ruler, and slice bookmarking/notes (**BIR / CPI / KIN** educational subset). |
+| **Phase 5 & UI Track U3 — Expanded Workflow Model (`PIR`, `PAM`, `IOCM`, `RAD-11/14/16`, `WIA`, `PIX/PDQ`)** | ✅ **Done** | Implemented emergency unidentified trauma patient registration (`registerTrauma`), side-by-side **PIR / PAM Patient Merge & Study Reconciliation** (`mergePatients` via `ADT^A40` `RAD-12` / `ITI-30`), multi-step procedure ordering, **Order Cancellation** (`cancelOrder` via `OMG^O19 CA`), **Procedure Rescheduling** (`reschedule` via `OMI^O23 XO` `RAD-13`), **MPPS Discontinuation** (`discontinue` via `N-SET DISCONTINUED` `RAD-7`), **Image Availability & Study Root Query** (`RAD-11` / `RAD-14` via `queryStudyRoot`), **IOCM Image Rejection** (`rejectImage` via `RAD-66` Key Object Selection `C-STORE`), **IHE WIA DICOMweb** (`GET /api/dicomweb/studies` QIDO-RS and `GET /api/dicomweb/studies/:studyUid` WADO-RS), and **IHE PIX / PDQ** (`GET /api/iti/pix-pdq`). |
+| **Phase 6 & UI Track U4 — Security, Audit Trail & Authorization (`CT`, `ATNA`, `IUA`)** | ✅ **Done** | Built `server/securityHub.ts` and `src/components/SecurityAuditPanel.tsx` (`Security & ATNA` workspace screen): **IHE Consistent Time (`ITI-1`)** NTP clock sync check (`POST /api/security/ct/sync`), **IHE ATNA (`ITI-19` / `ITI-20`)** automatic RFC 5424 + RFC 3881 DICOM XML audit record generation for every clinical/interoperability event plus RESTful ATNA HL7 FHIR R4 `AuditEvent` Bundle endpoint (`GET /api/fhir/AuditEvent`), and **IHE Internet User Authorization (`ITI-71`, `ITI-72`, `ITI-102`, `ITI-103`)** OAuth 2.0 / HMAC-SHA256 JWT token issuance, Bearer propagation, and token introspection. |
 
 ---
 
-## 4. What Remains Undone / Next Stages (Phases 5–6 & UI Tracks U3–U4)
+## 4. Clinical Deployment Gate & Future Extensions
 
-The following stages are intentionally left for upcoming development sprints (and serve as a roadmap for colleagues continuing the project):
-
-### Phase 5 & UI Track U3 — Expanded Workflow Model & Reconciliation (~2–3 Weeks)
-1. **Multi-Step Procedure Splitting & Group Cases:**
-   - Allow a single imaging order (`RequestedProcedure`) to spawn multiple distinct `ScheduledProcedureSteps` (e.g., *CT Chest + Abdomen + Pelvis*) and support 1-to-N or N-to-1 `PerformedProcedureSteps`.
-2. **Order Cancellation, Discontinuation & Rescheduling (`PPS Exception Management Option`):**
-   - Add UI actions and domain transitions for `CANCELLED` orders (`OMG^O19` with `ORC-1=CA/CR` and `OMI^O23` cancellation to PACS) and `DISCONTINUED` acquisitions (`RAD-7` MPPS `N-SET` with status `DISCONTINUED` and discontinuation reason codes).
-3. **Patient Information Reconciliation (`PIR` / `ITI PAM Merge Option`) UI Flows:**
-   - Implement emergency/unidentified trauma patient registration (*"John Doe"* temporary ID), followed by an interactive **Patient Merge & Reconciliation** screen that triggers `RAD-12` / `ITI-30` (`ADT^A40`, builder already present in `server/hl7Engine.ts`) and `RAD-13` (`OMI^O23`) to reconcile acquired studies under the surviving patient record.
-   - *(Optional Multi-Domain)* Add **ITI PIX (`ITI-8/9/10`)** and **PDQ (`ITI-21/22`)** if multiple hospital ID domains are modeled.
-4. **Imaging Object Change Management (`IOCM`):**
-   - Allow technologists or radiologists to reject flawed images for quality or wrong-worklist selection using DICOM Key Object Selection (KOS) rejection notes and propagate hide/delete notifications to PACS.
-5. **Full DICOM Query/Retrieve (`RAD-11`, `RAD-14`, `RAD-16`) & Web-Based Image Access (`WIA`):**
-   - Implement `RAD-11` (Images Availability Query), `RAD-14` (`C-FIND` Study Root Query), and `RAD-16` (`C-MOVE` / `C-GET` Retrieve) or DICOMweb (`QIDO-RS` / `WADO-RS` per **IHE WIA**) so the custom viewer can stream real stored pixel buffers directly from Orthanc or the embedded DIMSE archive.
-
-### Phase 6 & UI Track U4 — Security, Privacy & Regulatory Gate (Required Before Any Clinical Scope)
-> [!CAUTION]
-> Until Phase 6 is completed, RadFlow must remain strictly an educational simulator using synthetic, non-diagnostic data only.
-
-1. **Consistent Time (`ITI CT` — `ITI-1`):**
-   - Enforce NTP clock synchronization (`< 1 second` median error) across all hosts/containers so audit timestamps are chronologically valid.
-2. **Audit Trail and Node Authentication (`ITI ATNA` — `ITI-19` & `ITI-20` + `Radiology Audit Trail Option`):**
-   - Wrap all DICOM DIMSE, HL7 MLLP, and HTTP connections in **TLS 1.2+ (BCP195)** with mutual X.509 certificate authentication (`ITI-19`).
-   - Emit structured RFC 5424 / DICOM Audit Messages (`ITI-20`) over TLS Syslog (or RESTful ATNA FHIR `AuditEvent`) to an Audit Record Repository for every patient record access, query, import, and export, and add an **Audit Log Viewer** in the UI.
-3. **Internet User Authorization (`ITI IUA` — `ITI-71`, `ITI-72`, `ITI-102`, `ITI-103`):**
-   - Integrate an OAuth 2.0 / OpenID Connect Authorization Server (e.g., Keycloak), passing `JWT` bearer tokens on all REST/DICOMweb calls and enforcing role-based access control (RBAC) in both the backend and React UI.
-4. **Operational Reliability, Privacy & Regulatory Compliance:**
-   - Encryption at rest, automated backup/retention policies, de-identification pipelines (`IHE TCE`), high availability, and formal regulatory compliance review (HIPAA / GDPR, FDA / EU MDR).
+While all software mechanisms across **Phases 0 through 6** and **UI Tracks U0 through U4** are implemented and tested in this repository, **RadFlow remains strictly an educational simulator for fictional, non-diagnostic data**. Before any real-world hospital or clinical deployment could ever be considered, an organization would separately need to complete:
+1. **External IHE Connectathon & Gazelle Testing:** Formal third-party vendor-to-vendor testing against the IHE Gazelle testbed.
+2. **Production PKI & Hardware HSM Certificates:** Provisioning hospital-issued X.509 mutual TLS certificates on physical modalities, RIS, and PACS servers.
+3. **Regulatory & Legal Compliance:** Formal HIPAA / GDPR privacy impact assessments, encryption-at-rest key management, high-availability disaster recovery, and FDA / EU MDR medical device regulatory clearance.
 
 ---
 

@@ -135,3 +135,41 @@ test('a version 1 (V0) state migrates to version 2 with identifiers and issuers'
   assert.ok(migrated.studies.every((x) => x.accessionNumber && x.studyInstanceUid));
   assert.equal(migrated.studies.find((x) => x.id === 'ST-2003')?.performedSteps[0].status, 'COMPLETED');
 });
+
+test('Phase 5 & 6 domain workflows: trauma registration, PIR/PAM patient merge, order cancel, MPPS discontinue, reschedule, IOCM reject, and ATNA audit trail', () => {
+  let s = seed();
+  s = transition(s, { type: 'registerTrauma', tempId: 'TRAUMA-101', alias: 'UNIDENTIFIED TRAUMA #1' });
+  assert.ok(s.patients.find((p) => p.id === 'TRAUMA-101')?.temporary);
+
+  s = transition(s, { type: 'order', study: order('ST-TRAUMA', 'TRAUMA-101'), steps: ['CT Head Trauma', 'CT C-Spine'] });
+  assert.equal(find(s, 'ST-TRAUMA').scheduledSteps.length, 2);
+  s = transition(s, { type: 'schedule', id: 'ST-TRAUMA', device: 'CT-01', at: new Date().toISOString() });
+
+  s = transition(s, { type: 'start', id: 'ST-TRAUMA' });
+  s = transition(s, { type: 'discontinue', id: 'ST-TRAUMA', reason: 'Patient unstable on table' });
+  assert.equal(find(s, 'ST-TRAUMA').status, 'DISCONTINUED');
+  assert.equal(find(s, 'ST-TRAUMA').performedSteps[0].status, 'DISCONTINUED');
+
+  s = transition(s, { type: 'reschedule', id: 'ST-TRAUMA', device: 'CT-01', at: new Date().toISOString() });
+  assert.equal(find(s, 'ST-TRAUMA').status, 'SCHEDULED');
+
+  s = transition(s, { type: 'mergePatients', survivingId: 'RAD-1001', subsumedId: 'TRAUMA-101' });
+  assert.equal(find(s, 'ST-TRAUMA').patientId, 'RAD-1001');
+  assert.equal(s.patients.find((p) => p.id === 'TRAUMA-101')?.mergedInto, 'RAD-1001');
+
+  s = transition(s, { type: 'cancelOrder', id: 'ST-TRAUMA', reason: 'Duplicate order after merge' });
+  assert.equal(find(s, 'ST-TRAUMA').status, 'CANCELLED');
+
+  s = transition(s, {
+    type: 'rejectImage',
+    id: 'ST-2003',
+    reasonCode: '113001',
+    reasonTitle: 'Rejected for Quality Reasons',
+    comment: 'Motion artifact',
+  });
+  assert.equal(find(s, 'ST-2003').status, 'REJECTED');
+  assert.ok(find(s, 'ST-2003').rejection?.kosSopInstanceUid);
+
+  assert.ok((s.audits?.length ?? 0) >= 8);
+  assert.match(s.audits![0].syslogXml, /<AuditMessage>/);
+});

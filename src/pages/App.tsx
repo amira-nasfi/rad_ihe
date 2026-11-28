@@ -16,6 +16,7 @@ import {
   Play,
   Radio,
   RotateCcw,
+  ShieldCheck,
   Sun,
   UserCheck,
   Users,
@@ -53,6 +54,7 @@ import { EventInspectorDrawer, TRANSACTION_EXPLANATIONS } from '../components/Ev
 import { SequenceDiagram } from '../components/SequenceDiagram';
 import { NetworkSettingsPanel } from '../components/NetworkSettingsPanel';
 import { RadFlowLogo } from '../components/RadFlowLogo';
+import { SecurityAuditPanel } from '../components/SecurityAuditPanel';
 
 type PageId =
   | 'Overview'
@@ -63,6 +65,7 @@ type PageId =
   | 'PACS'
   | 'IHE Monitor'
   | 'Network & IHE'
+  | 'Security & ATNA'
   | 'Demo Guide';
 
 type ActorRole =
@@ -76,33 +79,33 @@ type ActorRole =
 const ROLE_LABELS: Record<ActorRole, { title: string; subtitle: string; allowedPages: PageId[] }> = {
   ALL: {
     title: 'All Views',
-    subtitle: 'Full access across registration, ordering, scheduling, scanner room and archive',
-    allowedPages: ['Overview', 'Patients', 'Orders', 'Schedule', 'Modality', 'PACS', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+    subtitle: 'Full access across registration, ordering, scheduling, scanner room, archive and security audit',
+    allowedPages: ['Overview', 'Patients', 'Orders', 'Schedule', 'Modality', 'PACS', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
   },
   ADT: {
     title: 'Front Desk Registration',
-    subtitle: 'Registers patients and updates demographics',
-    allowedPages: ['Overview', 'Patients', 'IHE Monitor', 'Demo Guide'],
+    subtitle: 'Registers patients, emergency trauma arrivals and merges duplicate records',
+    allowedPages: ['Overview', 'Patients', 'IHE Monitor', 'Security & ATNA', 'Demo Guide'],
   },
   ORDER_PLACER: {
     title: 'Ordering Physician',
-    subtitle: 'Requests imaging examinations for patients',
-    allowedPages: ['Overview', 'Patients', 'Orders', 'IHE Monitor', 'Demo Guide'],
+    subtitle: 'Requests or cancels imaging examinations for patients',
+    allowedPages: ['Overview', 'Patients', 'Orders', 'IHE Monitor', 'Security & ATNA', 'Demo Guide'],
   },
   DSS_OF: {
     title: 'Radiology Scheduler',
-    subtitle: 'Assigns imaging rooms and appointment times',
-    allowedPages: ['Overview', 'Orders', 'Schedule', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+    subtitle: 'Assigns imaging rooms and reschedules appointment times',
+    allowedPages: ['Overview', 'Orders', 'Schedule', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
   },
   MODALITY: {
     title: 'Scanner Technologist',
-    subtitle: 'Checks the room worklist, performs the scan and sends images to the archive',
-    allowedPages: ['Overview', 'Modality', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+    subtitle: 'Checks the room worklist, performs or discontinues the scan and sends images to the archive',
+    allowedPages: ['Overview', 'Modality', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
   },
   PACS_DISPLAY: {
     title: 'Radiologist / Image Review',
-    subtitle: 'Opens archived examinations in the image viewer',
-    allowedPages: ['Overview', 'PACS', 'IHE Monitor', 'Network & IHE', 'Demo Guide'],
+    subtitle: 'Opens archived examinations in the image viewer and performs quality review',
+    allowedPages: ['Overview', 'PACS', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
   },
 };
 
@@ -115,6 +118,7 @@ const NAV_ITEMS: Array<[PageId, typeof LayoutDashboard]> = [
   ['PACS', Database],
   ['IHE Monitor', Activity],
   ['Network & IHE', Network],
+  ['Security & ATNA', ShieldCheck],
   ['Demo Guide', BookOpen],
 ];
 
@@ -230,8 +234,12 @@ function RadFlowWorkspace({
   const [step, setStep] = useState(-1);
   const [playing, setPlaying] = useState(false);
   const [appointment, setAppointment] = useState(() => new Date(Date.now() + 3600000).toISOString().slice(0, 16));
+  const [mergeSurviving, setMergeSurviving] = useState('RAD-1001');
+  const [mergeSubsumed, setMergeSubsumed] = useState('RAD-1002');
+  const [activeToken, setActiveToken] = useState<string | null>(null);
 
-  const isTechnicalPage = page === 'IHE Monitor' || page === 'Network & IHE' || page === 'Demo Guide';
+  const isTechnicalPage =
+    page === 'IHE Monitor' || page === 'Network & IHE' || page === 'Security & ATNA' || page === 'Demo Guide';
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -407,9 +415,18 @@ function RadFlowWorkspace({
     }
     if (s.status === 'IN_PROGRESS') {
       return (
-        <Button size="sm" variant="primary" onClick={() => void act({ type: 'complete', id: s.id })}>
-          Complete Acquisition
-        </Button>
+        <div className="row" style={{ gap: 6 }}>
+          <Button size="sm" variant="primary" onClick={() => void act({ type: 'complete', id: s.id })}>
+            Complete Acquisition
+          </Button>
+          <Button
+            size="sm"
+            variant="danger"
+            onClick={() => void act({ type: 'discontinue', id: s.id, reason: 'Patient movement / discontinued on table' })}
+          >
+            Discontinue
+          </Button>
+        </div>
       );
     }
     if (s.status === 'STORED') {
@@ -692,7 +709,15 @@ function RadFlowWorkspace({
             <div className="stack">
               <Panel
                 title="Register fictional patient"
-                description="Add a new fictional patient record so imaging orders can be placed."
+                description="Add a new fictional patient record so imaging orders can be placed, or register an unidentified emergency arrival."
+                actions={
+                  <Button
+                    size="sm"
+                    onClick={() => void act({ type: 'registerTrauma' })}
+                  >
+                    + Quick Emergency Trauma Arrival
+                  </Button>
+                }
               >
                 <form
                   className="ui-form"
@@ -733,6 +758,51 @@ function RadFlowWorkspace({
                 </form>
               </Panel>
 
+              <Panel
+                title="Reconcile & Merge Duplicate or Temporary Patient Records"
+                description="When an emergency trauma patient is later identified (or duplicate records are discovered), merge the temporary record into the permanent patient record to automatically reconcile all linked imaging studies."
+              >
+                <form
+                  className="ui-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void act({
+                      type: 'mergePatients',
+                      survivingId: mergeSurviving,
+                      subsumedId: mergeSubsumed,
+                    });
+                  }}
+                >
+                  <SelectField
+                    label="Permanent Record (Surviving Patient)"
+                    value={mergeSurviving}
+                    onChange={(e) => setMergeSurviving(e.target.value)}
+                  >
+                    {state.patients
+                      .filter((p) => !p.mergedInto)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} · {p.id}
+                        </option>
+                      ))}
+                  </SelectField>
+                  <SelectField
+                    label="Temporary / Duplicate Record (To Merge)"
+                    value={mergeSubsumed}
+                    onChange={(e) => setMergeSubsumed(e.target.value)}
+                  >
+                    {state.patients
+                      .filter((p) => !p.mergedInto)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} · {p.id} {p.temporary ? '(Emergency Temp)' : ''}
+                        </option>
+                      ))}
+                  </SelectField>
+                  <Button type="submit">Merge Records & Reconcile Studies</Button>
+                </form>
+              </Panel>
+
               <Panel title="Fictional patient directory">
                 <TextField
                   label="Search fictional patients"
@@ -760,6 +830,8 @@ function RadFlowWorkspace({
                         <small>
                           {p.id} · {p.dob}
                         </small>
+                        {p.temporary && <Badge tone="warn">Emergency Temp</Badge>}
+                        {p.mergedInto && <Badge tone="info">Merged → {p.mergedInto}</Badge>}
                       </button>
                     ))}
                 </div>
@@ -836,6 +908,17 @@ function RadFlowWorkspace({
                   patients={state.patients}
                   studies={state.studies}
                   onInspectStudy={setTimelineStudy}
+                  actions={(s) =>
+                    ['REQUESTED', 'SCHEDULED'].includes(s.status) ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => void act({ type: 'cancelOrder', id: s.id, reason: 'Cancelled by ordering clinician' })}
+                      >
+                        Cancel Order
+                      </Button>
+                    ) : null
+                  }
                 />
               </Panel>
             </div>
@@ -863,11 +946,37 @@ function RadFlowWorkspace({
                 />
               </Panel>
 
-              <Panel title="Scheduled examinations">
+              <Panel title="Scheduled & discontinued examinations">
                 <StudyTable
                   patients={state.patients}
-                  studies={state.studies.filter((s) => s.status === 'SCHEDULED')}
+                  studies={state.studies.filter((s) => s.status === 'SCHEDULED' || s.status === 'DISCONTINUED')}
                   onInspectStudy={setTimelineStudy}
+                  actions={(s) => (
+                    <div className="row" style={{ gap: 6 }}>
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          void act({
+                            type: 'reschedule',
+                            id: s.id,
+                            device: deviceFor(s.modality),
+                            at: appointment,
+                          })
+                        }
+                      >
+                        Reschedule
+                      </Button>
+                      {s.status === 'SCHEDULED' && (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => void act({ type: 'cancelOrder', id: s.id, reason: 'Cancelled from schedule' })}
+                        >
+                          Cancel
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 />
               </Panel>
             </div>
@@ -968,24 +1077,34 @@ function RadFlowWorkspace({
               >
                 <StudyTable
                   patients={state.patients}
-                  studies={state.studies.filter((s) => s.status === 'ARCHIVED' || s.status === 'STORED')}
+                  studies={state.studies.filter((s) => ['ARCHIVED', 'STORED', 'REJECTED'].includes(s.status))}
                   onInspectStudy={setTimelineStudy}
                   actions={(s) =>
                     s.status === 'ARCHIVED' ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => {
-                          void act({ type: 'view', id: s.id });
-                          setViewerStudy(s);
-                        }}
-                      >
-                        Open viewer
-                      </Button>
-                    ) : (
+                      <div className="row" style={{ gap: 6 }}>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => {
+                            void act({ type: 'view', id: s.id });
+                            setViewerStudy(s);
+                          }}
+                        >
+                          Open viewer
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => void act({ type: 'availabilityQuery', id: s.id })}
+                        >
+                          Verify Online
+                        </Button>
+                      </div>
+                    ) : s.status === 'STORED' ? (
                       <Button size="sm" onClick={() => void act({ type: 'commit', id: s.id })}>
                         Finalize archive
                       </Button>
+                    ) : (
+                      <Badge tone="danger">Rejected: {s.rejection?.reasonTitle ?? 'Quality'}</Badge>
                     )
                   }
                 />
@@ -1131,6 +1250,19 @@ function RadFlowWorkspace({
             />
           )}
 
+          {page === 'Security & ATNA' && (
+            <SecurityAuditPanel
+              audits={state.audits ?? []}
+              serverBaseUrl={remoteEngine.baseUrl}
+              mode={mode}
+              activeToken={activeToken}
+              onTokenChange={(tok) => {
+                setActiveToken(tok);
+                remoteEngine.setAccessToken(tok);
+              }}
+            />
+          )}
+
           {page === 'Demo Guide' && (
             <div className="stack">
               <Panel
@@ -1234,6 +1366,15 @@ function RadFlowWorkspace({
         <DicomViewerModal
           study={viewerStudy}
           patient={state.patients.find((p) => p.id === viewerStudy.patientId)}
+          onRejectStudy={(reasonCode, reasonTitle, comment) => {
+            void act({
+              type: 'rejectImage',
+              id: viewerStudy.id,
+              reasonCode,
+              reasonTitle,
+              comment,
+            });
+          }}
           onClose={() => setViewerStudy(null)}
         />
       )}

@@ -54,5 +54,5 @@ export function completeStudy(partial: SeedStudy, existing: Study[]): Study {
 export function seed(): State {
   const studies: Study[] = [];
   for (const s of seedStudies()) studies.push(completeStudy(s, studies));
-  return { version: 2, patients: patients(), studies, events: [], mismatch: false, pacsFailure: false };
+  return { version: 2, patients: patients(), studies, events: [], audits: [], mismatch: false, pacsFailure: false };
 }

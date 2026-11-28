@@ -144,3 +144,76 @@ test('HL7 v2.5.1 validator accepts valid ADT/Merge messages and returns AE/AR fo
   assert.equal(badVersion.valid, false);
   assert.equal(badVersion.ackCode, 'AE');
 });
+
+test('Phase 5 & 6 server integration: Study Root C-FIND (RAD-11/14), IOCM KOS C-STORE (RAD-66), WIA DICOMweb (QIDO/WADO), PIX/PDQ, CT [ITI-1], ATNA [ITI-20], and IUA [ITI-71/102]', async () => {
+  const ctx = await createRadFlowServer({ dicomPort: 11408, hl7Port: 13579 });
+  try {
+    // 1. IHE IUA [ITI-71] Get Access Token & [ITI-102] Introspect Token
+    const tokRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/iua/token',
+      payload: { username: 'dr.vance@radflow.local', role: 'ALL' },
+    });
+    assert.equal(tokRes.statusCode, 200);
+    const { access_token } = tokRes.json();
+    assert.ok(access_token);
+
+    const introRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/iua/introspect',
+      payload: { token: access_token },
+    });
+    assert.equal(introRes.json().active, true);
+
+    // 2. IHE CT [ITI-1] Maintain Time sync
+    const ctRes = await ctx.app.inject({ method: 'POST', url: '/api/security/ct/sync' });
+    assert.equal(ctRes.json().withinIheOneSecondThreshold, true);
+
+    // 3. RAD-11 Image Availability Query via real Study Root C-FIND
+    const availRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { authorization: `Bearer ${access_token}` },
+      payload: { type: 'availabilityQuery', id: 'ST-2003' },
+    });
+    assert.equal(availRes.statusCode, 200);
+    assert.equal(availRes.json().events[0].transaction, 'RAD-11');
+
+    // 4. IHE WIA DICOMweb QIDO-RS (/api/dicomweb/studies) & WADO-RS (/api/dicomweb/studies/ST-2003)
+    const qidoRes = await ctx.app.inject({ method: 'GET', url: '/api/dicomweb/studies' });
+    assert.equal(qidoRes.statusCode, 200);
+    assert.ok(Array.isArray(qidoRes.json()) && qidoRes.json().length >= 1);
+
+    const wadoRes = await ctx.app.inject({ method: 'GET', url: '/api/dicomweb/studies/ST-2003' });
+    assert.equal(wadoRes.statusCode, 200);
+    assert.equal(wadoRes.json().bitsAllocated, 16);
+
+    // 5. IHE PIX / PDQ [ITI-9 / ITI-21]
+    const pdqRes = await ctx.app.inject({ method: 'GET', url: '/api/iti/pix-pdq?name=Alex' });
+    assert.equal(pdqRes.json().matches.length, 1);
+
+    // 6. IHE IOCM [RAD-66] Key Object Selection Rejection over DIMSE C-STORE
+    const rejRes = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { authorization: `Bearer ${access_token}` },
+      payload: {
+        type: 'rejectImage',
+        id: 'ST-2003',
+        reasonCode: '113001',
+        reasonTitle: 'Rejected for Quality Reasons',
+        comment: 'Severe motion artifact',
+      },
+    });
+    assert.equal(rejRes.statusCode, 200);
+    assert.equal(rejRes.json().events[0].transaction, 'RAD-66');
+
+    // 7. IHE ATNA [ITI-20] Audit Repository & FHIR AuditEvent Bundle
+    const fhirAudit = await ctx.app.inject({ method: 'GET', url: '/api/fhir/AuditEvent' });
+    assert.equal(fhirAudit.statusCode, 200);
+    assert.equal(fhirAudit.json().resourceType, 'Bundle');
+    assert.ok(fhirAudit.json().total >= 2);
+  } finally {
+    await ctx.stopAll();
+  }
+});

@@ -9,6 +9,9 @@ export const STATUS_TONE: Record<Status, Tone> = {
   ACQUIRED: 'brand',
   STORED: 'info',
   ARCHIVED: 'ok',
+  CANCELLED: 'danger',
+  DISCONTINUED: 'warn',
+  REJECTED: 'danger',
 };
 
 export const TIMELINE_STEPS: Array<{ status: Status; label: string; rad: string; actor: string; summary: string }> = [
@@ -27,6 +30,9 @@ const STATUS_INDEX: Record<Status, number> = {
   ACQUIRED: 3,
   STORED: 4,
   ARCHIVED: 5,
+  CANCELLED: 0,
+  DISCONTINUED: 2,
+  REJECTED: 4,
 };
 
 export function StudyStatusBadge({ status }: { status: Status }) {

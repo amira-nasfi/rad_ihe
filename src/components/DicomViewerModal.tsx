@@ -62,10 +62,12 @@ function sampleSyntheticPhantom(modality: Modality, x: number, y: number, w: num
 export function DicomViewerModal({
   study,
   patient,
+  onRejectStudy,
   onClose,
 }: {
   study: Study;
   patient?: Patient;
+  onRejectStudy?: (reasonCode: string, reasonTitle: string, comment: string) => void;
   onClose: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -81,6 +83,8 @@ export function DicomViewerModal({
   const [notes, setNotes] = useState<KeyImageNoteItem[]>([]);
   const [noteTitle, setNoteTitle] = useState('For Referring Physician');
   const [noteComment, setNoteComment] = useState('');
+  const [rejectReason, setRejectReason] = useState('113001|Rejected for Quality Reasons');
+  const [rejectComment, setRejectComment] = useState('');
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -177,6 +181,7 @@ export function DicomViewerModal({
         items={[
           { id: 'viewport', label: 'Image Review' },
           { id: 'kin', label: `Bookmarked Slices & Notes (${notes.length})` },
+          ...(onRejectStudy ? [{ id: 'quality', label: 'Quality & Rejection' }] : []),
         ]}
       />
 
@@ -318,6 +323,45 @@ export function DicomViewerModal({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {activeTab === 'quality' && onRejectStudy && (
+        <div className="stack">
+          <p>
+            If an acquired image has severe motion artifacts, positioning errors, or was acquired under the wrong worklist entry, reject it from clinical use with a documented reason.
+          </p>
+          <form
+            className="ui-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const [code, title] = rejectReason.split('|');
+              onRejectStudy(code, title, rejectComment || title);
+              onClose();
+            }}
+          >
+            <label className="ui-field">
+              <span>Rejection Reason</span>
+              <select value={rejectReason} onChange={(e) => setRejectReason(e.target.value)}>
+                <option value="113001|Rejected for Quality Reasons">Rejected for Quality Reasons (Motion / Artifact)</option>
+                <option value="113037|Rejected for Patient Safety Reasons">Rejected for Patient Safety Reasons</option>
+                <option value="113038|Incorrect Modality Worklist Entry">Incorrect Modality Worklist Entry Selected</option>
+                <option value="113039|Data Retention Policy Expired">Data Retention Policy Expired</option>
+              </select>
+            </label>
+            <label className="ui-field" data-wide>
+              <span>Quality Note</span>
+              <input
+                value={rejectComment}
+                onChange={(e) => setRejectComment(e.target.value)}
+                placeholder="Explain why this image set is being rejected..."
+                required
+              />
+            </label>
+            <Button type="submit" variant="danger">
+              Reject Study
+            </Button>
+          </form>
         </div>
       )}
     </Overlay>
