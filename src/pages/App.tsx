@@ -50,6 +50,9 @@ import {
 import { StudyTable } from '../components/StudyTable';
 import { StudyStatusBadge, StudyTimeline } from '../components/StudyTimeline';
 import { DicomViewerModal } from '../components/DicomViewerModal';
+import { ArchiveViewerModal } from '../components/ArchiveViewerModal';
+import { RealDataPanel } from '../components/RealDataPanel';
+import { RealScenarioGuide } from '../components/RealScenarioGuide';
 import { EventInspectorDrawer, TRANSACTION_EXPLANATIONS } from '../components/EventInspectorDrawer';
 import { SequenceDiagram } from '../components/SequenceDiagram';
 import { NetworkSettingsPanel } from '../components/NetworkSettingsPanel';
@@ -227,6 +230,8 @@ function RadFlowWorkspace({
   const [protocolFilter, setProtocolFilter] = useState('All protocols');
   const [transactionFilter, setTransactionFilter] = useState('All transactions');
   const [statusFilter, setStatusFilter] = useState('All statuses');
+  const [studyFilter, setStudyFilter] = useState('All studies');
+  const [profileFilter, setProfileFilter] = useState('All profiles');
   const [monitorView, setMonitorView] = useState<'table' | 'sequence'>('table');
   const [streamPaused, setStreamPaused] = useState(false);
 
@@ -355,7 +360,7 @@ function RadFlowWorkspace({
         const latestDemo = engine.getState().studies.find((s) => s.id === 'ST-DEMO');
         if (latestDemo) {
           ok = await act({ type: 'view', id: latestDemo.id });
-          setViewerStudy(latestDemo);
+          if (ok) setViewerStudy(latestDemo);
           navigate('PACS');
         }
       }
@@ -384,9 +389,12 @@ function RadFlowWorkspace({
       if (protocolFilter !== 'All protocols' && e.protocol !== protocolFilter) return false;
       if (transactionFilter !== 'All transactions' && (e.transaction ?? 'INTERNAL') !== transactionFilter) return false;
       if (statusFilter !== 'All statuses' && e.status !== statusFilter) return false;
+      if (studyFilter !== 'All studies' && e.studyId !== studyFilter) return false;
+      if (profileFilter === 'WIA' && !['RAD-129', 'RAD-107'].includes(e.transaction || '')) return false;
+      if (profileFilter === 'SWF.b' && !/^RAD-(1|2|3|4|5|6|7|8|10|12|13|14|16)(\b|$)/.test(e.transaction || '')) return false;
       return true;
     });
-  }, [state.events, protocolFilter, transactionFilter, statusFilter]);
+  }, [state.events, protocolFilter, transactionFilter, statusFilter, studyFilter, profileFilter]);
 
   function formData(e: React.FormEvent<HTMLFormElement>): Record<string, string> {
     e.preventDefault();
@@ -986,7 +994,7 @@ function RadFlowWorkspace({
             <div className="stack">
               <Panel
                 title="Acquisition console"
-                description="Query the scanner worklist, acquire a synthetic image, then send it to PACS."
+                description={mode === 'server' ? 'Query the scanner worklist, report acquisition progress, then transfer the attached DICOM images to Orthanc.' : 'Query the scanner worklist, acquire a synthetic image, then send it to PACS.'}
                 actions={
                   <div className="row">
                     <SelectField
@@ -1073,7 +1081,7 @@ function RadFlowWorkspace({
             <div className="stack">
               <Panel
                 title="Image archive"
-                description="Archived synthetic studies ready for review in the viewer."
+                description={mode === 'server' ? 'Studies archived in Orthanc, available through real DICOMweb retrieval.' : 'Archived synthetic studies ready for review in the viewer.'}
               >
                 <StudyTable
                   patients={state.patients}
@@ -1086,8 +1094,7 @@ function RadFlowWorkspace({
                           size="sm"
                           variant="primary"
                           onClick={() => {
-                            void act({ type: 'view', id: s.id });
-                            setViewerStudy(s);
+                            void act({ type: 'view', id: s.id }).then(ok => { if (ok) setViewerStudy(s); });
                           }}
                         >
                           Open viewer
@@ -1124,7 +1131,7 @@ function RadFlowWorkspace({
                       value={transactionFilter}
                       onChange={(e) => setTransactionFilter(e.target.value)}
                     >
-                      {['All transactions', 'RAD-1', 'RAD-2', 'RAD-4', 'RAD-5', 'RAD-6', 'RAD-7', 'RAD-8', 'RAD-10', 'RAD-16'].map((t) => (
+                      {['All transactions', ...new Set(state.events.map(e => e.transaction || 'INTERNAL'))].map((t) => (
                         <option key={t}>{t}</option>
                       ))}
                     </SelectField>
@@ -1155,6 +1162,16 @@ function RadFlowWorkspace({
                       <option>SUCCESS</option>
                       <option>FAILED</option>
                     </SelectField>
+                    <SelectField label="Study" value={studyFilter} onChange={e => setStudyFilter(e.target.value)}>
+                      <option>All studies</option>{state.studies.map(s => <option key={s.id}>{s.id}</option>)}
+                    </SelectField>
+                    <SelectField label="Profile" value={profileFilter} onChange={e => setProfileFilter(e.target.value)}>
+                      <option>All profiles</option><option>SWF.b</option><option>WIA</option>
+                    </SelectField>
+                    <Button size="sm" onClick={() => {
+                      const blob = new Blob([JSON.stringify({at:new Date().toISOString(),mode,events:filteredEvents},null,2)],{type:'application/json'});
+                      const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href=url;link.download='radflow-trace.json';link.click();URL.revokeObjectURL(url);
+                    }}>Export trace</Button>
                     {mode === 'server' && (
                       <Button
                         size="sm"
@@ -1243,11 +1260,14 @@ function RadFlowWorkspace({
           )}
 
           {page === 'Network & IHE' && (
+            <div className="stack">
+            {mode === 'server' && <RealDataPanel baseUrl={remoteEngine.baseUrl} studies={state.studies} />}
             <NetworkSettingsPanel
               serverBaseUrl={remoteEngine.baseUrl}
               mode={mode}
               onToggleMode={(next) => void handleToggleMode(next)}
             />
+            </div>
           )}
 
           {page === 'Security & ATNA' && (
@@ -1265,6 +1285,10 @@ function RadFlowWorkspace({
 
           {page === 'Demo Guide' && (
             <div className="stack">
+              {mode === 'server' && <>
+                <RealScenarioGuide modality="CT" baseUrl={remoteEngine.baseUrl} act={act} onView={setViewerStudy} />
+                <RealScenarioGuide modality="MR" baseUrl={remoteEngine.baseUrl} act={act} onView={setViewerStudy} />
+              </>}
               <Panel
                 tone="info"
                 title={
@@ -1362,7 +1386,10 @@ function RadFlowWorkspace({
         </Overlay>
       )}
 
-      {viewerStudy && (
+      {viewerStudy && mode === 'server' && (
+        <ArchiveViewerModal study={viewerStudy} baseUrl={engine instanceof RemoteEngine ? engine.baseUrl : 'http://127.0.0.1:3001'} onClose={() => setViewerStudy(null)} />
+      )}
+      {viewerStudy && mode !== 'server' && (
         <DicomViewerModal
           study={viewerStudy}
           patient={state.patients.find((p) => p.id === viewerStudy.patientId)}

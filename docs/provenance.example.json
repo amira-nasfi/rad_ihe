@@ -1,0 +1,9 @@
+{
+  "source": "REPLACE: collection name, source URL, selected Study/Series identifiers",
+  "license": "REPLACE: exact collection license/terms URL",
+  "citation": "REPLACE: dataset citation or DOI required by collection",
+  "authorized": false,
+  "pixelsReviewed": false,
+  "completeSeries": false,
+  "expectedInstances": 0
+}

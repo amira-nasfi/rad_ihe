@@ -1,2 +1,8 @@
 node_modules/
 dist/
+.radflow-data/
+.npm-cache/
+.env
+*.dcm
+.radflow-tools/
+presentation-work/

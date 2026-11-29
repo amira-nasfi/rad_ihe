@@ -37,9 +37,9 @@ export function SecurityAuditPanel({
       const res = await fetch(`${serverBaseUrl}/api/security/ct/sync`, { method: 'POST' });
       const data = await res.json();
       setCtLog(
-        `What happened: Synchronized with ${data.ntpServer} [ITI-1 Maintain Time].\nResult: Clock skew is ${data.clockSkewMs} ms (Threshold < 1000 ms: ${data.withinIheOneSecondThreshold ? 'PASS' : 'FAIL'}).\nSynced At: ${data.syncedAt}`,
+        `Pedagogical clock check only. No NTP packets were exchanged with ${data.ntpServer}.\nResult: Clock skew is ${data.clockSkewMs} ms (Threshold < 1000 ms: ${data.withinIheOneSecondThreshold ? 'PASS' : 'FAIL'}).\nSynced At: ${data.syncedAt}`,
       );
-      notify(`NTP Clock synchronized (skew: ${data.clockSkewMs} ms)`, 'success');
+      notify('Clock simulation only: actual NTP synchronization was not executed.', 'info');
     } catch (err) {
       notify(`Clock sync failed: ${(err as Error).message}`, 'error');
     }
@@ -101,6 +101,7 @@ export function SecurityAuditPanel({
 
   return (
     <div className="stack">
+      <Banner tone="info">Pedagogical extensions: clock simulation, local audit records and demo JWTs. This screen does not demonstrate NTP synchronization, ATNA mutual TLS/syslog delivery or a conformant IUA authorization service.</Banner>
       <Panel
         title="IHE IT Infrastructure Security Profiles (Phase 6)"
         description="Before any healthcare system leaves the classroom, three IHE IT Infrastructure profiles protect patient privacy: CT syncs every clock, ATNA encrypts connections and logs every data access, and IUA authenticates web users with OAuth 2.0 tokens."

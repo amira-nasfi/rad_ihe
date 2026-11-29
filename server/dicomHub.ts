@@ -29,6 +29,7 @@ const {
   NSetRequest,
   NActionRequest,
   NEventReportRequest,
+  CMoveRequest,
 } = requests;
 
 const {
@@ -163,6 +164,12 @@ export class DicomServiceHub {
   private listeningPort: number | null = null;
   public readonly storedObjects = new Map<string, StoredDicomObject>();
   public readonly mppsInstances = new Map<string, Record<string, unknown>>();
+  public readonly receivedInstanceCounts = new Map<string, number>();
+  private readonly pendingCommitments = new Map<string, {
+    expected: Array<{ sopClassUid: string; sopInstanceUid: string }>;
+    calledAe: string;
+    resolve: (report: Record<string, any>) => void;
+  }>();
 
   constructor(private readonly hooks: DicomHubHooks) {}
 
@@ -185,8 +192,9 @@ export class DicomServiceHub {
           const abstractUid = pc.getAbstractSyntaxUid();
           if (ACCEPTED_ABSTRACT_SYNTAXES.has(abstractUid)) {
             const syntaxes = pc.getTransferSyntaxUids();
-            const chosen = syntaxes.find((s) => ACCEPTED_SYNTAXES.includes(s)) ?? syntaxes[0];
-            pc.setResult(PresentationContextResult.Accept, chosen);
+            const chosen = syntaxes.find((s) => ACCEPTED_SYNTAXES.includes(s));
+            if (chosen) pc.setResult(PresentationContextResult.Accept, chosen);
+            else pc.setResult(PresentationContextResult.RejectTransferSyntaxesNotSupported);
           } else {
             pc.setResult(PresentationContextResult.RejectAbstractSyntaxNotSupported);
           }
@@ -338,7 +346,10 @@ export class DicomServiceHub {
         const res = NSetResponse.fromRequest(request);
         const uid = request.getRequestedSopInstanceUid();
         const ds = (request.getDataset()?.getElements() ?? {}) as Record<string, unknown>;
-        const existing = hub.mppsInstances.get(uid) ?? {};
+        const existing = hub.mppsInstances.get(uid);
+        if (!existing || existing.PerformedProcedureStepStatus !== 'IN PROGRESS') {
+          res.setStatus(DimseStatus.ProcessingFailure); callback(res); return;
+        }
         hub.mppsInstances.set(uid, { ...existing, ...ds });
         res.setStatus(DimseStatus.Success);
         callback(res);
@@ -387,6 +398,7 @@ export class DicomServiceHub {
           },
         };
         hub.storedObjects.set(sopInstanceUid, stored);
+        hub.receivedInstanceCounts.set(sopInstanceUid, (hub.receivedInstanceCounts.get(sopInstanceUid) ?? 0) + 1);
         hub.hooks.onStoredObject?.(stored);
         res.setStatus(DimseStatus.Success);
         callback(res);
@@ -407,20 +419,39 @@ export class DicomServiceHub {
           : ds.ReferencedSOPSequence
             ? [ds.ReferencedSOPSequence as Record<string, unknown>]
             : [];
-        for (const item of refSeq) {
-          const refUid = String(item.ReferencedSOPInstanceUID || '');
-          const obj = hub.storedObjects.get(refUid);
-          if (obj) {
-            obj.committed = true;
-            obj.commitmentTransactionUid = txUid;
-          }
-        }
         res.setStatus(DimseStatus.Success);
         callback(res);
+        // The archive responder generates the report, independently of the requesting SCU.
+        const successful = refSeq.filter(item => {
+          const stored = hub.storedObjects.get(String(item.ReferencedSOPInstanceUID));
+          return stored?.sopClassUid === item.ReferencedSOPClassUID;
+        });
+        const failed = refSeq.filter(item => !successful.includes(item)).map(item => ({ ...item, FailureReason: 0x0112 }));
+        const report = { TransactionUID: txUid, ReferencedSOPSequence: successful, FailedSOPSequence: failed };
+        const calledAe = this.callingAe;
+        const callingAe = this.calledAe;
+        setImmediate(() => {
+          const client = new Client();
+          const event = new NEventReportRequest(STORAGE_COMMITMENT_PUSH_UID, STORAGE_COMMITMENT_PUSH_INSTANCE_UID, failed.length ? 2 : 1);
+          event.setDataset(new Dataset(report));
+          client.on('networkError', () => { /* requester times out; no fabricated confirmation */ });
+          client.addRequest(event);
+          client.send('127.0.0.1', hub.listeningPort ?? hub.hooks.getConfig().risPort, callingAe, calledAe);
+        });
       }
 
       nEventReportRequest(request: InstanceType<typeof NEventReportRequest>, callback: (res: InstanceType<typeof NEventReportResponse>) => void) {
         const res = NEventReportResponse.fromRequest(request);
+        const report = (request.getDataset()?.getElements() ?? {}) as Record<string, any>;
+        const pending = hub.pendingCommitments.get(String(report.TransactionUID));
+        if (!pending || this.callingAe !== pending.calledAe) {
+          res.setStatus(DimseStatus.ProcessingFailure); callback(res); return;
+        }
+        const references = [...(report.ReferencedSOPSequence ?? []), ...(report.FailedSOPSequence ?? [])];
+        if (references.some((r: Record<string, any>) => !pending.expected.some(i => i.sopInstanceUid === r.ReferencedSOPInstanceUID && i.sopClassUid === r.ReferencedSOPClassUID))) {
+          res.setStatus(DimseStatus.ProcessingFailure); callback(res); return;
+        }
+        pending.resolve(report);
         res.setStatus(DimseStatus.Success);
         callback(res);
       }
@@ -523,8 +554,10 @@ export class DicomServiceHub {
       const client = new Client();
       const req = CFindRequest.createWorklistFindRequest(queryElements);
       const matches: Array<Record<string, unknown>> = [];
+      let finalStatus = -1;
 
       req.on('response', (res: InstanceType<typeof CFindResponse>) => {
+        if (res.getStatus() !== DimseStatus.Pending) finalStatus = res.getStatus();
         if (res.getStatus() === DimseStatus.Pending && res.hasDataset()) {
           const ds = res.getDataset();
           if (ds) matches.push(ds.getElements());
@@ -534,6 +567,7 @@ export class DicomServiceHub {
         reject(new Error(`RAD-5 MWL C-FIND network error: ${err.message}`));
       });
       client.on('closed', () => {
+        if (finalStatus !== 0) { reject(new Error(`MWL C-FIND failed or missing final response: ${finalStatus}`)); return; }
         const raw = [
           formatDimseDump(`C-FIND-RQ [RAD-5 ${queryType}]`, callingAe, calledAe, MWL_SOP_CLASS_UID, queryElements),
           `--- C-FIND-RSP (${matches.length} Pending Matches, Final Status 0x0000 Success) ---`,
@@ -604,7 +638,7 @@ export class DicomServiceHub {
         reject(new Error(`RAD-6 MPPS N-CREATE network error: ${err.message}`));
       });
       client.on('closed', () => {
-        const forwardedTo = cfg.ppsManagerEnabled ? ['DSS/Order Filler', 'Image Manager'] : ['DSS/Order Filler (PPSM forwarding disabled)'];
+        const forwardedTo = cfg.ppsManagerEnabled ? ['PPS Manager + DSS/Order Filler (grouped); Image Manager forwarding not implemented'] : ['DSS/Order Filler (PPSM forwarding disabled)'];
         const raw = [
           formatDimseDump('N-CREATE-RQ [RAD-6 MPPS IN PROGRESS]', callingAe, calledAe, MPPS_SOP_CLASS_UID, {
             AffectedSOPInstanceUID: ppsUid,
@@ -627,6 +661,7 @@ export class DicomServiceHub {
   async sendMppsCompleted(
     study: Study,
     ppsStatus: 'COMPLETED' | 'DISCONTINUED' = 'COMPLETED',
+    realSeries?: { seriesUid: string; instances: Array<{ sopClassUid: string; sopInstanceUid: string }> },
   ): Promise<{ ok: boolean; ppsUid: string; status: number; raw: string; forwardedTo: string[] }> {
     const cfg = this.hooks.getConfig();
     const port = this.listeningPort ?? cfg.risPort;
@@ -645,10 +680,11 @@ export class DicomServiceHub {
       PerformedSeriesSequence: [
         {
           PerformingPhysicianName: 'DR^SYNTHETIC^TEACHING',
-          ProtocolName: `${study.modality}_STANDARD_SYNTHETIC`,
-          SeriesInstanceUID: `${study.studyInstanceUid}.10`,
-          SeriesDescription: `${study.examType} Synthetic Series`,
-          RetrieveAETitle: cfg.pacsAeTitle,
+          ProtocolName: `${study.modality}_${realSeries ? 'AUTHORIZED_DEMO' : 'SYNTHETIC'}`,
+          SeriesInstanceUID: realSeries?.seriesUid ?? `${study.studyInstanceUid}.10`,
+          SeriesDescription: `${study.examType} ${realSeries ? 'demonstration copy' : 'synthetic series'}`,
+          RetrieveAETitle: cfg.pacsTargetMode === 'orthanc' ? cfg.orthancAeTitle : cfg.pacsAeTitle,
+          ...(realSeries ? { ReferencedImageSequence: realSeries.instances.map(i => ({ ReferencedSOPClassUID: i.sopClassUid, ReferencedSOPInstanceUID: i.sopInstanceUid })) } : {}),
         },
       ],
     };
@@ -666,7 +702,7 @@ export class DicomServiceHub {
         reject(new Error(`RAD-7 MPPS N-SET network error: ${err.message}`));
       });
       client.on('closed', () => {
-        const forwardedTo = cfg.ppsManagerEnabled ? ['DSS/Order Filler', 'Image Manager'] : ['DSS/Order Filler (PPSM forwarding disabled)'];
+        const forwardedTo = cfg.ppsManagerEnabled ? ['PPS Manager + DSS/Order Filler (grouped); Image Manager forwarding not implemented'] : ['DSS/Order Filler (PPSM forwarding disabled)'];
         const raw = [
           formatDimseDump(`N-SET-RQ [RAD-7 MPPS ${ppsStatus}]`, callingAe, calledAe, MPPS_SOP_CLASS_UID, {
             RequestedSOPInstanceUID: ppsUid,
@@ -725,94 +761,57 @@ export class DicomServiceHub {
    * Executes RAD-10: Storage Commitment Push Model (N-ACTION request followed by N-EVENT-REPORT confirmation).
    */
   async sendStorageCommitment(
-    study: Study,
-    sopClassUid: string,
-    sopInstanceUid: string,
+    study: Study, sopClassUid: string, sopInstanceUid: string,
+    instances = [{ sopClassUid, sopInstanceUid }],
   ): Promise<{ ok: boolean; transactionUid: string; status: number; raw: string }> {
     const cfg = this.hooks.getConfig();
-    const port = this.listeningPort ?? cfg.pacsPort;
-    const callingAe = study.assignedDevice ?? `${study.modality}-01`;
-    const calledAe = cfg.pacsAeTitle;
-    const transactionUid = `${study.studyInstanceUid}.99`;
-
-    const actionElements: Record<string, unknown> = {
-      TransactionUID: transactionUid,
-      ReferencedSOPSequence: [
-        {
-          ReferencedSOPClassUID: sopClassUid,
-          ReferencedSOPInstanceUID: sopInstanceUid,
-        },
-      ],
-    };
-
-    const actionResult = await new Promise<{ ok: boolean; status: number }>((resolve, reject) => {
-      const client = new Client();
-      const req = new NActionRequest(STORAGE_COMMITMENT_PUSH_UID, STORAGE_COMMITMENT_PUSH_INSTANCE_UID, 1);
-      req.setDataset(new Dataset(actionElements));
-      let status = -1;
-
-      req.on('response', (res: InstanceType<typeof NActionResponse>) => {
-        status = res.getStatus();
+    const external = cfg.pacsTargetMode === 'orthanc';
+    const host = external ? cfg.orthancHost : cfg.pacsHost;
+    const port = external ? cfg.orthancDicomPort : (this.listeningPort ?? cfg.pacsPort);
+    const calledAe = external ? cfg.orthancAeTitle : cfg.pacsAeTitle;
+    // Stable callback AE registered with Orthanc, independent of scanner station.
+    const callingAe = 'RADFLOW_SCU';
+    const transactionUid = newUid();
+    const elements = { TransactionUID: transactionUid, ReferencedSOPSequence: instances.map(i => ({
+      ReferencedSOPClassUID: i.sopClassUid, ReferencedSOPInstanceUID: i.sopInstanceUid,
+    })) };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let complete: (report: Record<string, any>) => void = () => {};
+    const reportPromise = new Promise<Record<string, any>>(resolve => { complete = resolve; });
+    this.pendingCommitments.set(transactionUid, { expected: instances, calledAe, resolve: complete });
+    try {
+      const status = await new Promise<number>((resolve, reject) => {
+        const client = new Client();
+        const req = new NActionRequest(STORAGE_COMMITMENT_PUSH_UID, STORAGE_COMMITMENT_PUSH_INSTANCE_UID, 1);
+        req.setDataset(new Dataset(elements));
+        let observed = -1;
+        req.on('response', (res: InstanceType<typeof NActionResponse>) => { observed = res.getStatus(); });
+        client.on('networkError', reject);
+        client.on('closed', () => resolve(observed));
+        client.addRequest(req);
+        client.send(host, port, callingAe, calledAe, { connectTimeout: cfg.connectTimeoutMs, associationTimeout: cfg.associationTimeoutMs, pduTimeout: cfg.pduTimeoutMs });
       });
-      client.on('networkError', (err: Error) => {
-        reject(new Error(`RAD-10 Storage Commitment N-ACTION network error: ${err.message}`));
-      });
-      client.on('closed', () => {
-        resolve({ ok: status === DimseStatus.Success, status });
-      });
-
-      client.addRequest(req);
-      client.send(cfg.pacsHost, port, callingAe, calledAe);
-    });
-
-    if (!actionResult.ok) {
-      const raw = [
-        formatDimseDump('N-ACTION-RQ [RAD-10 Storage Commitment Request]', callingAe, calledAe, STORAGE_COMMITMENT_PUSH_UID, actionElements),
-        `--- N-ACTION-RSP Status: 0x${Math.max(0, actionResult.status).toString(16).padStart(4, '0')} (Failed) ---`,
-      ].join('\n');
-      return { ok: false, transactionUid, status: actionResult.status, raw };
+      const requestRaw = formatDimseDump('N-ACTION-RQ [RAD-10]', callingAe, calledAe, STORAGE_COMMITMENT_PUSH_UID, elements);
+      if (status !== 0) return { ok: false, transactionUid, status, raw: requestRaw + '\nN-ACTION rejected: ' + status };
+      const report = await Promise.race([reportPromise, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Storage Commitment pending: N-ACTION accepted, no correlated archive N-EVENT-REPORT received. Sources retained.')), Math.max(cfg.pduTimeoutMs, 10000));
+      })]);
+      const success = Array.isArray(report.ReferencedSOPSequence) ? report.ReferencedSOPSequence : [];
+      const failed = Array.isArray(report.FailedSOPSequence) ? report.FailedSOPSequence : [];
+      const ok = !failed.length && instances.every(i => success.some((r: Record<string, any>) =>
+        r.ReferencedSOPInstanceUID === i.sopInstanceUid && r.ReferencedSOPClassUID === i.sopClassUid));
+      for (const item of instances) {
+        const obj = this.storedObjects.get(item.sopInstanceUid);
+        if (obj && success.some((r: Record<string, any>) => r.ReferencedSOPInstanceUID === item.sopInstanceUid && r.ReferencedSOPClassUID === item.sopClassUid)) {
+          obj.committed = true; obj.commitmentTransactionUid = transactionUid;
+        }
+      }
+      return { ok, transactionUid, status: ok ? 0 : 0x0112, raw: requestRaw + '\nN-ACTION-RSP: 0x0000 (request accepted only)\n' +
+        formatDimseDump('N-EVENT-REPORT-RQ [RAD-10 archive result]', calledAe, callingAe, STORAGE_COMMITMENT_PUSH_UID, report) };
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.pendingCommitments.delete(transactionUid);
     }
-
-    // Send N-EVENT-REPORT Push Model confirmation (EventTypeID = 1: Storage Commitment Request Successful)
-    const reportElements: Record<string, unknown> = {
-      TransactionUID: transactionUid,
-      RetrieveAETitle: calledAe,
-      ReferencedSOPSequence: [
-        {
-          ReferencedSOPClassUID: sopClassUid,
-          ReferencedSOPInstanceUID: sopInstanceUid,
-        },
-      ],
-    };
-
-    const reportResult = await new Promise<{ ok: boolean; status: number }>((resolve, reject) => {
-      const client = new Client();
-      const req = new NEventReportRequest(STORAGE_COMMITMENT_PUSH_UID, STORAGE_COMMITMENT_PUSH_INSTANCE_UID, 1);
-      req.setDataset(new Dataset(reportElements));
-      let status = -1;
-
-      req.on('response', (res: InstanceType<typeof NEventReportResponse>) => {
-        status = res.getStatus();
-      });
-      client.on('networkError', (err: Error) => {
-        reject(new Error(`RAD-10 Storage Commitment N-EVENT-REPORT network error: ${err.message}`));
-      });
-      client.on('closed', () => {
-        resolve({ ok: status === DimseStatus.Success, status });
-      });
-
-      client.addRequest(req);
-      client.send(cfg.pacsHost, port, calledAe, callingAe);
-    });
-
-    const raw = [
-      formatDimseDump('N-ACTION-RQ [RAD-10 Storage Commitment Push Request]', callingAe, calledAe, STORAGE_COMMITMENT_PUSH_UID, actionElements),
-      '--- N-ACTION-RSP Status: 0x0000 (Success) ---',
-      formatDimseDump('N-EVENT-REPORT-RQ [RAD-10 Storage Commitment Push Result (EventTypeID=1)]', calledAe, callingAe, STORAGE_COMMITMENT_PUSH_UID, reportElements),
-      `--- N-EVENT-REPORT-RSP Status: 0x${Math.max(0, reportResult.status).toString(16).padStart(4, '0')} ---`,
-    ].join('\n');
-
-    return { ok: reportResult.ok, transactionUid, status: reportResult.status, raw };
   }
 
   /**
@@ -822,10 +821,11 @@ export class DicomServiceHub {
     query: { studyInstanceUid?: string; patientId?: string; transaction?: 'RAD-11' | 'RAD-14' },
   ): Promise<{ matches: Array<Record<string, unknown>>; raw: string }> {
     const cfg = this.hooks.getConfig();
-    const port = this.listeningPort ?? cfg.pacsPort;
+    const external = cfg.pacsTargetMode === 'orthanc';
+    const port = external ? cfg.orthancDicomPort : (this.listeningPort ?? cfg.pacsPort);
     const tx = query.transaction ?? 'RAD-14';
     const callingAe = tx === 'RAD-11' ? cfg.risAeTitle : 'RADFLOW_DISPLAY';
-    const calledAe = cfg.pacsAeTitle;
+    const calledAe = external ? cfg.orthancAeTitle : cfg.pacsAeTitle;
 
     const queryElements: Record<string, unknown> = {
       QueryRetrieveLevel: 'STUDY',
@@ -842,8 +842,10 @@ export class DicomServiceHub {
       const client = new Client();
       const req = CFindRequest.createStudyFindRequest(queryElements);
       const matches: Array<Record<string, unknown>> = [];
+      let finalStatus = -1;
 
       req.on('response', (res: InstanceType<typeof CFindResponse>) => {
+        if (res.getStatus() !== DimseStatus.Pending) finalStatus = res.getStatus();
         if (res.getStatus() === DimseStatus.Pending && res.hasDataset()) {
           const ds = res.getDataset();
           if (ds) matches.push(ds.getElements());
@@ -853,6 +855,7 @@ export class DicomServiceHub {
         reject(new Error(`${tx} Study Root C-FIND network error: ${err.message}`));
       });
       client.on('closed', () => {
+        if (finalStatus !== 0) { reject(new Error(`Study C-FIND failed or missing final response: ${finalStatus}`)); return; }
         const raw = [
           formatDimseDump(`C-FIND-RQ [${tx} Study Root Query]`, callingAe, calledAe, STUDY_ROOT_FIND_UID, queryElements),
           `--- C-FIND-RSP (${matches.length} Study Matches, Final Status 0x0000 Success) ---`,
@@ -864,8 +867,29 @@ export class DicomServiceHub {
       });
 
       client.addRequest(req);
-      client.send(cfg.pacsHost, port, callingAe, calledAe);
+      client.send(external ? cfg.orthancHost : cfg.pacsHost, port, callingAe, calledAe);
     });
+  }
+
+  async retrieveStudy(study: Study, expectedUids: string[]) {
+    const cfg = this.hooks.getConfig();
+    if (cfg.pacsTargetMode !== 'orthanc') throw new Error('C-MOVE retrieval requires Orthanc.');
+    const before = new Map(expectedUids.map(uid => [uid, this.receivedInstanceCounts.get(uid) ?? 0]));
+    const query = await this.queryStudyRoot({studyInstanceUid: study.studyInstanceUid, transaction: 'RAD-14'});
+    if (!query.matches.length) throw new Error('Study not found by archive C-FIND.');
+    const status = await new Promise<number>((resolve, reject) => {
+      const client = new Client();
+      const req = CMoveRequest.createStudyMoveRequest('RADFLOW_DISPLAY', study.studyInstanceUid);
+      let finalStatus = -1;
+      req.on('response', response => { if (response.getStatus() !== DimseStatus.Pending) finalStatus = response.getStatus(); });
+      client.on('networkError', reject); client.on('closed', () => resolve(finalStatus));
+      client.addRequest(req); client.send(cfg.orthancHost, cfg.orthancDicomPort, 'RADFLOW_SCU', cfg.orthancAeTitle,
+        { connectTimeout: cfg.connectTimeoutMs, associationTimeout: cfg.associationTimeoutMs, pduTimeout: cfg.pduTimeoutMs });
+    });
+    const received = expectedUids.filter(uid => (this.receivedInstanceCounts.get(uid) ?? 0) > (before.get(uid) ?? 0));
+    return { ok: status === 0 && received.length === expectedUids.length, status, received,
+      raw: query.raw + '\nC-MOVE-RQ [RAD-16] Destination=RADFLOW_DISPLAY StudyInstanceUID=' + study.studyInstanceUid +
+        '\nC-MOVE-RSP final=' + status + '\nC-STORE callbacks observed=' + JSON.stringify(received) };
   }
 
   /**

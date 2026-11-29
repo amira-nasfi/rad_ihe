@@ -1,3 +1,9 @@
+import { join } from 'node:path';
+import { readJson, writeJsonAtomic } from './stateStore';
+import { applyInboundHl7 } from './inboundHl7';
+import { orthancRequest, archiveInstances } from './orthanc';
+import { listSeries, dicomDataRoot } from './realDicom';
+import { attachSeries, getPrepared, transferSeries, commitSeries } from './seriesTransfer';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import { seed, transition, type Action, type ActionMeta, type State } from '../shared/domain';
@@ -10,6 +16,7 @@ import {
   buildOrderMessage,
   buildProcedureScheduledMessage,
   validateHl7Message,
+  parseHl7Message,
   type Hl7Config,
 } from './hl7Engine';
 import {
@@ -27,6 +34,8 @@ import {
 export type ServerRuntimeOptions = {
   dicomPort?: number;
   hl7Port?: number;
+  dataDirectory?: string;
+  orthanc?: boolean;
 };
 
 export type RadFlowServerContext = {
@@ -41,9 +50,13 @@ export type RadFlowServerContext = {
 };
 
 export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<RadFlowServerContext> {
-  let state: State = seed();
+  const snapshotPath = opts?.dataDirectory ? join(opts.dataDirectory, 'state.json') : undefined;
+  const snapshot = snapshotPath ? readJson<{ state: State; stored: any[]; mpps: Array<[string, Record<string, unknown>]> } | null>(snapshotPath, () => null) : null;
+  let state: State = snapshot?.state ?? seed();
+  if (!snapshot && opts?.orthanc) { state.studies = []; state.events = []; state.audits = []; }
   let dicomConfig: DicomNetworkConfig = {
     ...DEFAULT_DICOM_CONFIG,
+    ...(opts?.orthanc ? { pacsTargetMode: 'orthanc' as const } : {}),
     ...(opts?.dicomPort ? { risPort: opts.dicomPort, pacsPort: opts.dicomPort } : {}),
   };
   let hl7Config: Hl7Config = {
@@ -54,6 +67,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
 
   const sseClients = new Set<(data: string) => void>();
   const broadcastState = () => {
+    if (snapshotPath) writeJsonAtomic(snapshotPath, { state, stored: [...dicomHub.storedObjects.values()], mpps: [...dicomHub.mppsInstances.entries()] });
     const payload = JSON.stringify({ type: 'state', state });
     for (const send of sseClients) {
       send(payload);
@@ -65,31 +79,119 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
     getConfig: () => dicomConfig,
   });
 
-  const hl7Engine = new Hl7MllpEngine(() => hl7Config);
+  for (const object of snapshot?.stored ?? []) dicomHub.storedObjects.set(object.sopInstanceUid, object);
+  for (const [uid, object] of snapshot?.mpps ?? []) dicomHub.mppsInstances.set(uid, object);
+  const internalHl7Controls = new Set<string>();
+  const actorInboxes: Record<string, Record<string, unknown>> = {};
+  const receiveHl7 = (message: ReturnType<typeof parseHl7Message>) => {
+    if (!internalHl7Controls.has(message.controlId)) {
+      if (dicomConfig.pacsTargetMode === 'orthanc' && /^ADT\^A(08|40)/.test(message.messageType) &&
+          state.studies.some(s => ['ACQUIRED', 'STORED', 'ARCHIVED'].includes(s.status))) {
+        throw new Error('PACS identity reconciliation requires an external service; local-only change blocked.');
+      }
+      state = applyInboundHl7(state, message);
+    }
+    actorInboxes[message.receivingApp] ??= {};
+    actorInboxes[message.receivingApp][message.controlId] = { receivedAt: new Date().toISOString(),
+      patientIdentifier: message.segments.find(s => s.name === 'PID')?.fields[2],
+      order: message.segments.find(s => s.name === 'ORC')?.fields,
+      imaging: message.segments.find(s => s.name === 'IPC')?.fields, raw: message.raw };
+    broadcastState();
+  };
+  const receiptHl7 = (raw: string, ack: string, code: 'AA' | 'AE' | 'AR') => {
+    const message = parseHl7Message(raw);
+    const trigger = message.messageType.split('^')[1];
+    const transaction = trigger === 'A04' ? 'RAD-1' : trigger === 'A08' || trigger === 'A40' ? 'RAD-12' :
+      trigger === 'O23' ? (message.segments.find(s => s.name === 'ORC')?.fields[0] === 'XO' ? 'RAD-13' : 'RAD-4') :
+      message.receivingApp === 'RADFLOW_OP' ? 'RAD-3' : 'RAD-2';
+    state.events.unshift({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorFrom: message.sendingApp || 'External HL7 client',
+      actorTo: message.receivingApp || 'MLLP receiver', operation: 'MLLP received / application ACK ' + code,
+      protocol: 'HL7 v2.5.1', transaction, status: code === 'AA' ? 'SUCCESS' : 'FAILED', mode: 'network',
+      raw: raw.replace(/\r/g, '\n') + '\n--- Application response ---\n' + ack.replace(/\r/g, '\n'),
+      correlationId: message.controlId, payload: JSON.stringify({controlId:message.controlId,ackCode:code,receiver:message.receivingApp}) });
+    broadcastState();
+  };
+  const hl7Engine = new Hl7MllpEngine(() => hl7Config, receiveHl7, receiptHl7);
+  const orderPlacerEngine = new Hl7MllpEngine(() => ({...hl7Config, port: hl7Config.port + 1}), receiveHl7, receiptHl7);
+  const imageManagerEngine = new Hl7MllpEngine(() => ({...hl7Config, port: hl7Config.port + 2}), receiveHl7, receiptHl7);
+  async function sendHl7(raw: string, options: {transaction: string}) {
+    const message = parseHl7Message(raw);
+    const offset = message.receivingApp === 'RADFLOW_IM' ? 2 : message.receivingApp === 'RADFLOW_OP' ? 1 : 0;
+    internalHl7Controls.add(message.controlId);
+    try { return await hl7Engine.sendMllp(raw, {...options, port: hl7Config.port + offset}); }
+    finally { internalHl7Controls.delete(message.controlId); }
+  }
 
   await dicomHub.start(dicomConfig.risPort);
   await hl7Engine.start(hl7Config.port);
+  await orderPlacerEngine.start(hl7Config.port + 1);
+  await imageManagerEngine.start(hl7Config.port + 2);
 
-  const app = Fastify({ logger: false });
-  await app.register(cors, { origin: true });
+  const app = Fastify({ logger: false, forceCloseConnections: true });
+  await app.register(cors, { origin: /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/ });
 
   /**
    * Executes a domain action while transmitting real HL7 v2.5.1 MLLP or DICOM DIMSE messages over TCP,
    * attaching the raw wire transcript and protocol metadata to the resulting InteropEvent.
    */
-  async function executeNetworkAction(action: Action, userSession?: IuaUserSession): Promise<State> {
+  async function executeNetworkAction(requestedAction: Action, userSession?: IuaUserSession): Promise<State> {
+    // Validate before sending and freeze generated order/Study UIDs used on the wire.
+    const preview = transition(state, requestedAction);
+    if (preview.events[0]?.status === 'FAILED') { state = preview; broadcastState(); return state; }
+    const orderedId = requestedAction.type === 'order' ? requestedAction.study.id : undefined;
+    const action: Action = requestedAction.type === 'order'
+      ? { ...requestedAction, study: preview.studies.find(s => s.id === orderedId)! } : requestedAction;
     let meta: ActionMeta = {
+      ...action.meta,
       mode: 'network',
       userId: userSession?.sub ?? 'clinician@radflow.local',
       userRole: userSession?.role ?? 'ALL',
-      ...action.meta,
     };
 
+    if (dicomConfig.pacsTargetMode === 'orthanc') {
+      if (action.type === 'mergePatients' || action.type === 'updatePatient') {
+        const affected = action.type === 'mergePatients' ? action.subsumedId : action.patient.id;
+        if (state.studies.some(s => s.patientId === affected && ['ACQUIRED', 'STORED', 'ARCHIVED'].includes(s.status))) {
+          throw new Error('PACS identity reconciliation not implemented: update blocked to preserve identity consistency.');
+        }
+      }
+      if (action.type === 'rejectImage') throw new Error('Orthanc IOCM rejection propagation is not validated. Use the labelled internal teaching mode.');
+      if (['store', 'commit', 'archive', 'view'].includes(action.type) && 'id' in action) {
+        const study = state.studies.find(s => s.id === action.id)!;
+        const patient = state.patients.find(p => p.id === study.patientId)!;
+        if (state.pacsFailure) throw new Error('PACS failure injected: no archive operation executed.');
+        if (action.type === 'view') {
+          const actual = await archiveInstances(dicomConfig, study.studyInstanceUid);
+          const prepared = getPrepared(study);
+          if (!prepared.instances.every(i => actual.some(a => a.sopInstanceUid === i.sopInstanceUid && a.patientId === patient.id && a.issuer === patient.issuer))) throw new Error('PACS instance or identity verification failed.');
+          meta = { ...meta, protocol: 'DICOMweb (WIA)', transaction: 'RAD-107', raw: JSON.stringify(actual, null, 2),
+            payload: { studyInstanceUid: study.studyInstanceUid, instances: actual.length, service: 'Orthanc WADO-RS metadata verification; pixels retrieved on viewer open' } };
+        } else {
+          if (action.type === 'store' || action.type === 'archive') {
+            const transfer = await transferSeries(study, patient, dicomConfig);
+            if (transfer.verified !== transfer.expected || transfer.refused) throw new Error('Partial transfer: sources retained. Inspect transfer counters and retry.');
+            meta = { ...meta, protocol: 'DICOM C-STORE', transaction: 'RAD-8', raw: JSON.stringify(transfer, null, 2), payload: { ...transfer } };
+            state = transition(state, { type: 'store', id: study.id, meta }); broadcastState();
+            if (action.type === 'store') return state;
+          }
+          const commitment = await commitSeries(study, patient, dicomConfig, dicomHub);
+          if (!commitment.ok) throw Object.assign(new Error('Storage Commitment incomplete: archive did not confirm every instance.'), { raw: commitment.raw });
+          meta = { ...meta, protocol: 'DICOM Storage Commitment', transaction: 'RAD-10', raw: commitment.raw,
+            payload: { transactionUid: commitment.transactionUid, confirmation: 'archive N-EVENT-REPORT' } };
+          state = transition(state, { type: 'commit', id: study.id, meta }); broadcastState(); return state;
+        }
+        state = transition(state, { ...action, meta }); broadcastState(); return state;
+      }
+      if (action.type === 'start') {
+        const study = state.studies.find(s => s.id === action.id)!; getPrepared(study);
+      }
+    }
     switch (action.type) {
       case 'register': {
         const patient = { issuer: 'RADFLOW', ...action.patient };
         const er7 = buildAdtMessage(patient, 'A04');
-        const mllpRes = await hl7Engine.sendMllp(er7, { transaction: 'RAD-1' });
+        const mllpRes = await sendHl7(er7, { transaction: 'RAD-1' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
         meta = {
           ...meta,
           protocol: 'HL7 v2.5.1',
@@ -110,7 +212,8 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const created = preview.patients[preview.patients.length - 1];
         if (created) {
           const er7 = buildAdtMessage(created, 'A04');
-          const mllpRes = await hl7Engine.sendMllp(er7, { transaction: 'RAD-1' });
+          const mllpRes = await sendHl7(er7, { transaction: 'RAD-1' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
           meta = {
             ...meta,
             protocol: 'HL7 v2.5.1',
@@ -130,7 +233,8 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
       case 'updatePatient': {
         const patient = { issuer: 'RADFLOW', ...action.patient };
         const er7 = buildAdtMessage(patient, 'A08');
-        const mllpRes = await hl7Engine.sendMllp(er7, { transaction: 'RAD-12' });
+        const mllpRes = await sendHl7(er7, { transaction: 'RAD-12' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
         meta = {
           ...meta,
           protocol: 'HL7 v2.5.1',
@@ -149,7 +253,8 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const surviving = state.patients.find((p) => p.id === action.survivingId);
         if (surviving) {
           const er7 = buildAdtMergeMessage(surviving, action.subsumedId);
-          const mllpRes = await hl7Engine.sendMllp(er7, { transaction: 'RAD-12' });
+          const mllpRes = await sendHl7(er7, { transaction: 'RAD-12' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
           meta = {
             ...meta,
             protocol: 'HL7 v2.5.1',
@@ -174,9 +279,11 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
           const created = preview.studies.find((s) => s.id === action.study.id);
           if (created) {
             const omgPlacer = buildOrderMessage(created, patient, { transaction: 'RAD-2', orderControl: 'NW' });
-            const rad2Res = await hl7Engine.sendMllp(omgPlacer, { transaction: 'RAD-2' });
+            const rad2Res = await sendHl7(omgPlacer, { transaction: 'RAD-2' });
+          if (!rad2Res.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: rad2Res.combinedRaw });
             const omgFiller = buildOrderMessage(created, patient, { transaction: 'RAD-3', orderControl: 'SC', orderStatus: 'SC' });
-            const rad3Res = await hl7Engine.sendMllp(omgFiller, { transaction: 'RAD-3' });
+            const rad3Res = await sendHl7(omgFiller, { transaction: 'RAD-3' });
+          if (!rad3Res.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: rad3Res.combinedRaw });
             meta = {
               ...meta,
               protocol: 'HL7 v2.5.1',
@@ -202,7 +309,8 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const patient = study ? state.patients.find((p) => p.id === study.patientId) : undefined;
         if (study && patient) {
           const omgCancel = buildOrderMessage(study, patient, { transaction: 'RAD-2', orderControl: 'CA', orderStatus: 'CA' });
-          const mllpRes = await hl7Engine.sendMllp(omgCancel, { transaction: 'RAD-2' });
+          const mllpRes = await sendHl7(omgCancel, { transaction: 'RAD-2' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
           meta = {
             ...meta,
             protocol: 'HL7 v2.5.1',
@@ -223,14 +331,10 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const study = state.studies.find((s) => s.id === action.id);
         const patient = study ? state.patients.find((p) => p.id === study.patientId) : undefined;
         if (study && patient) {
-          const previewStudy = {
-            ...study,
-            assignedDevice: action.device,
-            scheduledAt: action.at,
-            scheduledSteps: [{ id: `SPS-${study.id}`, modality: study.modality, device: action.device, scheduledAt: action.at, description: study.examType }],
-          };
+          const previewStudy = preview.studies.find(s => s.id === study.id)!;
           const omi = buildProcedureScheduledMessage(previewStudy, patient, { transaction: 'RAD-4' });
-          const mllpRes = await hl7Engine.sendMllp(omi, { transaction: 'RAD-4' });
+          const mllpRes = await sendHl7(omi, { transaction: 'RAD-4' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
           meta = {
             ...meta,
             protocol: 'HL7 v2.5.1',
@@ -251,13 +355,10 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const study = state.studies.find((s) => s.id === action.id);
         const patient = study ? state.patients.find((p) => p.id === study.patientId) : undefined;
         if (study && patient) {
-          const previewStudy = {
-            ...study,
-            assignedDevice: action.device,
-            scheduledAt: action.at,
-          };
+          const previewStudy = preview.studies.find(s => s.id === study.id)!;
           const omi = buildProcedureScheduledMessage(previewStudy, patient, { transaction: 'RAD-13', orderControl: 'XO' });
-          const mllpRes = await hl7Engine.sendMllp(omi, { transaction: 'RAD-13' });
+          const mllpRes = await sendHl7(omi, { transaction: 'RAD-13' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
           meta = {
             ...meta,
             protocol: 'HL7 v2.5.1',
@@ -295,6 +396,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const patient = study ? state.patients.find((p) => p.id === study.patientId) : undefined;
         if (study && patient) {
           const mppsRes = await dicomHub.sendMppsInProgress(study, patient);
+          if (!mppsRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mppsRes.raw });
           meta = {
             ...meta,
             protocol: 'DICOM MPPS',
@@ -315,7 +417,9 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
       case 'complete': {
         const study = state.studies.find((s) => s.id === action.id);
         if (study) {
-          const mppsRes = await dicomHub.sendMppsCompleted(study, 'COMPLETED');
+          const realSeries = dicomConfig.pacsTargetMode === 'orthanc' ? getPrepared(study) : undefined;
+          const mppsRes = await dicomHub.sendMppsCompleted(study, 'COMPLETED', realSeries);
+          if (!mppsRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mppsRes.raw });
           meta = {
             ...meta,
             protocol: 'DICOM MPPS',
@@ -327,6 +431,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
               ppsSopInstanceUid: mppsRes.ppsUid,
               dimseStatus: `0x${Math.max(0, mppsRes.status).toString(16).padStart(4, '0')}`,
               forwardedTo: mppsRes.forwardedTo,
+              ...(realSeries ? { instanceUids: realSeries.instances.map(i => i.sopInstanceUid) } : {}),
             },
           };
         }
@@ -336,7 +441,8 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
       case 'discontinue': {
         const study = state.studies.find((s) => s.id === action.id);
         if (study) {
-          const mppsRes = await dicomHub.sendMppsCompleted(study, 'DISCONTINUED');
+          const mppsRes = await dicomHub.sendMppsCompleted(study, 'DISCONTINUED', dicomConfig.pacsTargetMode === 'orthanc' ? getPrepared(study) : undefined);
+          if (!mppsRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mppsRes.raw });
           meta = {
             ...meta,
             protocol: 'DICOM MPPS',
@@ -359,6 +465,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const patient = study ? state.patients.find((p) => p.id === study.patientId) : undefined;
         if (study && patient) {
           const cstoreRes = await dicomHub.sendCStore(study, patient);
+          if (!cstoreRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: cstoreRes.raw });
           meta = {
             ...meta,
             protocol: 'DICOM C-STORE',
@@ -384,6 +491,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
           const sopClassUid = storedForStudy?.sopClassUid ?? '1.2.840.10008.5.1.4.1.1.2';
           const sopInstanceUid = storedForStudy?.sopInstanceUid ?? `${study.studyInstanceUid}.100`;
           const cmtRes = await dicomHub.sendStorageCommitment(study, sopClassUid, sopInstanceUid);
+          if (!cmtRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: cmtRes.raw });
           meta = {
             ...meta,
             protocol: 'DICOM Storage Commitment',
@@ -405,12 +513,14 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
         const patient = study ? state.patients.find((p) => p.id === study.patientId) : undefined;
         if (study && patient) {
           const cstoreRes = await dicomHub.sendCStore(study, patient);
+          if (!cstoreRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: cstoreRes.raw });
           if (cstoreRes.ok) {
             const cmtRes = await dicomHub.sendStorageCommitment(
               study,
               cstoreRes.synthetic.sopClassUid,
               cstoreRes.synthetic.sopInstanceUid,
             );
+            if (!cmtRes.ok) throw Object.assign(new Error('Storage Commitment incomplete'), { raw: cmtRes.raw });
             meta = {
               ...meta,
               protocol: 'DICOM C-STORE',
@@ -502,6 +612,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
       }
     }
 
+    if (['verify', 'inject'].includes(action.type)) meta.mode = 'simulated';
     state = transition(state, { ...action, meta });
     broadcastState();
     return state;
@@ -511,6 +622,8 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
     ok: true,
     dicomPort: dicomConfig.risPort,
     hl7Port: hl7Config.port,
+    actorEndpoints: { orderFiller: hl7Config.port, orderPlacer: hl7Config.port + 1, imageManager: hl7Config.port + 2 },
+    pacsMode: dicomConfig.pacsTargetMode,
     storedDicomObjects: dicomHub.storedObjects.size,
     mppsInstances: dicomHub.mppsInstances.size,
     deadLetterCount: hl7Engine.deadLetters.length,
@@ -518,8 +631,31 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
   }));
 
   app.get('/api/state', async () => state);
+  let actionTail: Promise<unknown> = Promise.resolve();
+  function serializeAction<T>(job: () => Promise<T>): Promise<T> {
+    const result = actionTail.then(job); actionTail = result.catch(() => {}); return result;
+  }
+  app.get('/api/traces', async () => ({ mode: dicomConfig.pacsTargetMode === 'orthanc' ? 'network-orthanc' : 'internal-synthetic-lab', events: state.events }));
+  app.get('/api/data/series', async () => listSeries().map(s => ({ id: s.id, modality: s.modality, count: s.instances.length, provenance: s.provenance })));
+  app.post<{ Body: { studyId: string; sourceId: string } }>('/api/data/attach', async (req, reply) => {
+    try {
+      return await serializeAction(async () => {
+        const study = state.studies.find(s => s.id === req.body.studyId);
+        const patient = state.patients.find(p => p.id === study?.patientId);
+        if (!study || !patient) throw new Error('Unknown study/patient');
+        return attachSeries(study, patient, req.body.sourceId);
+      });
+    } catch (error) { return reply.code(400).send({ error: (error as Error).message }); }
+  });
+  app.get<{ Params: { studyId: string } }>('/api/data/progress/:studyId', async (req) => {
+    const study = state.studies.find(s => s.id === req.params.studyId);
+    if (!study) throw new Error('Unknown study');
+    return readJson(join(dicomDataRoot(), 'prepared', study.studyInstanceUid, 'transfer.json'), () => ({ expected: 0, accepted: 0, refused: 0, remaining: 0, verified: 0 }));
+  });
 
-  app.post<{ Body: Action }>('/api/actions', async (req, reply) => {
+  app.post<{ Body: Action }>('/api/actions', {
+    schema: { body: { type: 'object', required: ['type'], properties: { type: { type: 'string' } } } },
+  }, async (req, reply) => {
     let userSession: IuaUserSession | undefined;
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
@@ -535,16 +671,21 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
     }
 
     try {
-      const next = await executeNetworkAction(req.body, userSession);
+      const next = await serializeAction(() => executeNetworkAction({ ...req.body, meta: undefined }, userSession));
       return next;
     } catch (err) {
-      reply.code(400);
+      state.events.unshift({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorFrom: 'Workflow client', actorTo: 'Network service',
+        operation: req.body.type + ' failed', protocol: 'internal simulation', status: 'FAILED', mode: 'network',
+        studyId: 'id' in req.body ? req.body.id : undefined, raw: (err as Error & { raw?: string }).raw,
+        payload: JSON.stringify({ error: (err as Error).message }) });
+      broadcastState(); reply.code(400);
       return { error: (err as Error).message };
     }
   });
 
   app.post('/api/reset', async () => {
     state = seed();
+    if (dicomConfig.pacsTargetMode === 'orthanc') { state.studies = []; state.events = []; state.audits = []; }
     dicomHub.storedObjects.clear();
     dicomHub.mppsInstances.clear();
     broadcastState();
@@ -574,6 +715,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
     security: securityConfig,
     storedObjects: [...dicomHub.storedObjects.values()],
     deadLetters: hl7Engine.deadLetters,
+    actorInboxes,
   }));
 
   app.put<{ Body: { dicom?: Partial<DicomNetworkConfig>; hl7?: Partial<Hl7Config>; security?: Partial<SecurityConfig> } }>(
@@ -604,6 +746,19 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
     });
   });
 
+  app.post<{ Body: { studyId: string } }>('/api/network/retrieve', async (req, reply) => {
+    try {
+      const study = state.studies.find(s => s.id === req.body.studyId);
+      if (!study) throw new Error('Unknown study');
+      const prepared = getPrepared(study);
+      const result = await dicomHub.retrieveStudy(study, prepared.instances.map(i => i.sopInstanceUid));
+      state.events.unshift({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorFrom: 'Image Display', actorTo: 'Image Archive',
+        operation: 'DIMSE C-FIND + C-MOVE with inbound C-STORE', protocol: 'DICOM Q/R', status: result.ok ? 'SUCCESS' : 'FAILED',
+        mode: 'network', transaction: 'RAD-14 / RAD-16', studyId: study.id, raw: result.raw, payload: JSON.stringify(result) });
+      broadcastState(); return reply.code(result.ok ? 200 : 502).send(result);
+    } catch (error) { return reply.code(502).send({ error: (error as Error).message }); }
+  });
+
   app.post<{ Body?: { rawMessage?: string } }>('/api/network/hl7/send', async (req, reply) => {
     const raw =
       req.body?.rawMessage ??
@@ -611,6 +766,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
     const validation = validateHl7Message(raw);
     try {
       const mllpRes = await hl7Engine.sendMllp(raw, { transaction: 'HL7-TEST' });
+          if (!mllpRes.ok) throw Object.assign(new Error('Network operation rejected; business state preserved.'), { raw: mllpRes.combinedRaw });
       return { ...mllpRes, validation };
     } catch (err) {
       reply.code(502);
@@ -621,34 +777,26 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
   // ============================================================================
   // Phase 5: IHE WIA (DICOMweb QIDO-RS & WADO-RS) and IHE PIX / PDQ Endpoints
   // ============================================================================
-  app.get<{ Querystring: { PatientID?: string; Modality?: string; StudyInstanceUID?: string } }>(
-    '/api/dicomweb/studies',
-    async (req) => {
-      const { PatientID, Modality: mod, StudyInstanceUID } = req.query;
-      const matches = state.studies.filter((st) => {
-        if (!['STORED', 'ARCHIVED'].includes(st.status)) return false;
-        if (PatientID && st.patientId !== PatientID) return false;
-        if (mod && st.modality !== mod) return false;
-        if (StudyInstanceUID && st.studyInstanceUid !== StudyInstanceUID) return false;
-        return true;
-      });
-      return matches.map((st) => toDicomWebQidoStudy(st, state.patients.find((p) => p.id === st.patientId)));
-    },
-  );
-
-  app.get<{ Params: { studyUid: string }; Querystring: { slice?: string } }>(
-    '/api/dicomweb/studies/:studyUid',
-    async (req, reply) => {
-      const st = state.studies.find((s) => s.studyInstanceUid === req.params.studyUid || s.id === req.params.studyUid);
-      if (!st) {
-        reply.code(404);
-        return { error: 'Study not found in WADO-RS archive' };
-      }
-      const p = state.patients.find((px) => px.id === st.patientId);
-      const slice = Number(req.query.slice ?? 4);
-      return buildDicomWebWadoStudy(st, p, slice);
-    },
-  );
+  const proxyDicomWeb = async (req: any, reply: any) => {
+    if (dicomConfig.pacsTargetMode !== 'orthanc') return reply.code(503).send({ error: 'DICOMweb requires Orthanc; internal synthetic lab does not implement WADO-RS.' });
+    try {
+      const started = Date.now();
+      const path = req.raw.url.replace(/^\/api\/dicomweb/, '/dicom-web');
+      const upstream = await orthancRequest(dicomConfig, path, { headers: { Accept: req.headers.accept || 'application/dicom+json' } });
+      const transaction = /\/instances\/[^/]+($|\?)/.test(path) || path.includes('/metadata') ? 'RAD-107' : 'RAD-129';
+      state.events.unshift({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorFrom: 'Image Display', actorTo: 'Orthanc DICOMweb',
+        operation: 'DICOMweb ' + transaction, protocol: 'DICOMweb (WIA)', transaction, mode: 'network', status: 'SUCCESS',
+        durationMs: Date.now() - started, correlationId: crypto.randomUUID(),
+        studyId: state.studies.find(s => path.includes(s.studyInstanceUid))?.id,
+        raw: 'GET ' + path + '\nHTTP ' + upstream.status + '\nContent-Type: ' + upstream.headers.get('content-type'), payload: JSON.stringify({path,status:upstream.status}) });
+      broadcastState();
+      reply.header('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
+      reply.header('Cache-Control', 'no-store');
+      return reply.send(Buffer.from(await upstream.arrayBuffer()));
+    } catch (error) { return reply.code(502).send({ error: (error as Error).message }); }
+  };
+  app.get('/api/dicomweb/studies', proxyDicomWeb);
+  app.get('/api/dicomweb/studies/*', proxyDicomWeb);
 
   app.get<{ Querystring: { patientId?: string; name?: string; dob?: string; issuer?: string } }>(
     '/api/iti/pix-pdq',
@@ -661,14 +809,14 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
   app.post('/api/security/ct/sync', async () => {
     securityConfig = {
       ...securityConfig,
-      clockSkewMs: Math.floor(Math.random() * 6),
       lastSyncedAt: new Date().toISOString(),
     };
     return {
-      transaction: 'ITI-1 Maintain Time (NTP)',
+      educational: true, transaction: 'Simulated clock check (not ITI-1 NTP)',
       ntpServer: securityConfig.ntpServer,
-      clockSkewMs: securityConfig.clockSkewMs,
-      withinIheOneSecondThreshold: securityConfig.clockSkewMs < 1000,
+      ntpExecuted: false,
+      clockSkewMs: null,
+      withinIheOneSecondThreshold: null,
       syncedAt: securityConfig.lastSyncedAt,
     };
   });
@@ -732,7 +880,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
   async function stopAll() {
     await app.close();
     dicomHub.stop();
-    await hl7Engine.stop();
+    await Promise.all([hl7Engine.stop(), orderPlacerEngine.stop(), imageManagerEngine.stop()]);
   }
 
   return {
@@ -750,7 +898,7 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
 const isMain = process.argv[1]?.replace(/\\/g, '/').endsWith('server/index.ts');
 if (isMain) {
   const port = Number(process.env.PORT ?? 3001);
-  createRadFlowServer().then(async (ctx) => {
+  createRadFlowServer({ dataDirectory: dicomDataRoot(), orthanc: process.env.PACS_TARGET !== 'internal' }).then(async (ctx) => {
     await ctx.app.listen({ port, host: '127.0.0.1' });
     console.log(`RadFlow server listening on http://127.0.0.1:${port} (DIMSE :${ctx.getDicomConfig().risPort}, MLLP :${ctx.getHl7Config().port})`);
   });

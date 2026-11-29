@@ -36,7 +36,7 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
   issuerUrl: 'http://127.0.0.1:3001/api/iua',
 };
 
-const JWT_SECRET = 'radflow-educational-iua-hmac-secret-not-for-clinical-use';
+const JWT_SECRET = process.env.RADFLOW_JWT_SECRET || crypto.randomBytes(32).toString('hex');
 
 function base64UrlEncode(input: string | Buffer): string {
   return Buffer.from(input).toString('base64url');

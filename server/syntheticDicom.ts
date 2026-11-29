@@ -71,7 +71,7 @@ export function buildSyntheticDicomDataset(study: Study, patient: Patient, slice
   const rows = 64;
   const cols = 64;
   const sopClassUid = SOP_CLASS_BY_MODALITY[study.modality];
-  const sopInstanceUid = newUid();
+  const sopInstanceUid = `${study.studyInstanceUid}.100`;
   const seriesInstanceUid = `${study.studyInstanceUid}.10`;
   const studyDate = (study.acquiredAt ?? new Date().toISOString()).slice(0, 10).replace(/-/g, '');
   const studyTime = (study.acquiredAt ?? new Date().toISOString()).slice(11, 19).replace(/:/g, '');

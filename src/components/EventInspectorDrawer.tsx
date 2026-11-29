@@ -37,7 +37,7 @@ export const TRANSACTION_EXPLANATIONS: Record<string, { title: string; summary: 
   },
   'RAD-6': {
     title: 'RAD-6 · Scan Started / MPPS In Progress (DICOM N-CREATE)',
-    summary: 'The scanner reports that the patient is on the table and acquisition has started. The PPS Manager forwards this notice to both the RIS and PACS.',
+    summary: 'The scanner reports that the patient is on the table and acquisition has started. This laboratory groups PPS Manager with the RIS; forwarding to another Image Manager is not yet implemented.',
   },
   'RAD-7': {
     title: 'RAD-7 · Scan Completed / MPPS Completed (DICOM N-SET)',
@@ -72,8 +72,8 @@ export const TRANSACTION_EXPLANATIONS: Record<string, { title: string; summary: 
     summary: 'The RIS notifies the PACS Image Manager that a previously scheduled procedure has been updated or rescheduled.',
   },
   'RAD-14 / RAD-16': {
-    title: 'RAD-14 & RAD-16 · Query & Retrieve Images (DICOM C-FIND / WIA WADO-RS)',
-    summary: 'The Image Display queries PACS for the study metadata (RAD-14) and retrieves the archived images for viewing (RAD-16).',
+    title: 'RAD-14 & RAD-16 · Query & Retrieve Images (DICOM C-FIND / C-MOVE)',
+    summary: 'The Image Display queries PACS (RAD-14), then requests C-MOVE and observes incoming C-STORE instances (RAD-16). Web viewing uses RAD-129 / RAD-107 separately.',
   },
   'RAD-66': {
     title: 'RAD-66 · Imaging Object Rejected (IHE IOCM Key Object Selection)',
@@ -214,6 +214,8 @@ export function EventInspectorDrawer({
                 ['Sent To (Actor)', event.actorTo],
                 ['How it ran', event.mode === 'network' ? `Live TCP Network (${event.remote ?? '127.0.0.1'})` : 'Browser Simulator'],
                 ['Time', new Date(event.timestamp).toLocaleTimeString()],
+                ['Correlation ID', event.correlationId || 'See message identifiers'],
+                ['Observed duration', event.durationMs === undefined ? 'Not captured' : `${event.durationMs} ms`],
               ]}
             />
 

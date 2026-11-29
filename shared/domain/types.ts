@@ -127,6 +127,8 @@ export type InteropEvent = {
   /** The encoded message as sent or received (HL7 ER7 text, DICOM dump, RFC 5424 Syslog XML). */
   raw?: string;
   remote?: string;
+  correlationId?: string;
+  durationMs?: number;
 };
 
 export type AtnaAuditRecord = {

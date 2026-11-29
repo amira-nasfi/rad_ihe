@@ -239,7 +239,7 @@ export function transition(previous: State, action: Action): State {
         transaction: 'RAD-12',
         patientId: updated.id,
         actionCode: 'U',
-        payload: { messageType: 'ADT^A08^ADT_A01', patient: updated },
+        payload: { messageType: 'ADT^A08^ADT_A08', patient: updated },
       });
       return s;
     }
@@ -335,7 +335,7 @@ export function transition(previous: State, action: Action): State {
         throw new Error(`This action requires ARCHIVED. Current state: ${study.status}.`);
       }
       emit({
-        operation: 'Synthetic study retrieved',
+        operation: action.meta?.mode === 'network' ? 'Archive study verified for viewing' : 'Synthetic study retrieved',
         protocol: 'internal simulation',
         from: 'Image Display',
         to: 'Image Archive',
@@ -511,13 +511,14 @@ export function transition(previous: State, action: Action): State {
     case 'complete': {
       expectStatus(study, 'IN_PROGRESS');
       study.status = 'ACQUIRED';
-      study.imageId = `SYNTH-${study.id}`;
+      const actualInstances = action.meta?.payload?.instanceUids as string[] | undefined;
+      study.imageId = actualInstances ? `DICOM-${study.studyInstanceUid}` : `SYNTH-${study.id}`;
       study.acquiredAt = new Date().toISOString();
       const step = study.performedSteps[study.performedSteps.length - 1];
       if (step) {
         step.status = 'COMPLETED';
         step.endedAt = study.acquiredAt;
-        step.instances = [study.imageId];
+        step.instances = actualInstances ?? [study.imageId];
       }
       emit({
         operation: 'MPPS completed',

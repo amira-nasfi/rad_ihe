@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRadFlowServer } from './index';
 import { validateHl7Message, buildAdtMessage, buildAdtMergeMessage } from './hl7Engine';
+import { newUid } from '../shared/domain/ids';
 
 test('Phase 2 & 3 integration: real DIMSE (C-ECHO, MWL, MPPS, C-STORE, Storage Commitment) and HL7 v2.5.1 MLLP engine', async () => {
   const ctx = await createRadFlowServer({ dicomPort: 11404, hl7Port: 13575 });
@@ -145,6 +146,23 @@ test('HL7 v2.5.1 validator accepts valid ADT/Merge messages and returns AE/AR fo
   assert.equal(badVersion.ackCode, 'AE');
 });
 
+test('Archive responder reports partial Storage Commitment and business state remains STORED', async () => {
+  const context = await createRadFlowServer({dicomPort:11412,hl7Port:14580});
+  try {
+    const stored = await context.app.inject({method:'POST',url:'/api/actions',payload:{type:'store',id:'ST-2004'}});
+    assert.equal(stored.statusCode,200);
+    const study=context.getState().studies.find(s=>s.id==='ST-2004')!;
+    const instance=[...context.dicomHub.storedObjects.values()].find(i=>i.studyInstanceUid===study.studyInstanceUid)!;
+    const missing=newUid();
+    const result=await context.dicomHub.sendStorageCommitment(study,instance.sopClassUid,instance.sopInstanceUid,[
+      {sopClassUid:instance.sopClassUid,sopInstanceUid:instance.sopInstanceUid},
+      {sopClassUid:instance.sopClassUid,sopInstanceUid:missing},
+    ]);
+    assert.equal(result.ok,false);assert.match(result.raw,/FailedSOPSequence/);assert.ok(result.raw.includes(missing));
+    assert.equal(context.getState().studies.find(s=>s.id===study.id)!.status,'STORED');
+  } finally {await context.stopAll();}
+});
+
 test('Phase 5 & 6 server integration: Study Root C-FIND (RAD-11/14), IOCM KOS C-STORE (RAD-66), WIA DICOMweb (QIDO/WADO), PIX/PDQ, CT [ITI-1], ATNA [ITI-20], and IUA [ITI-71/102]', async () => {
   const ctx = await createRadFlowServer({ dicomPort: 11408, hl7Port: 13579 });
   try {
@@ -167,7 +185,8 @@ test('Phase 5 & 6 server integration: Study Root C-FIND (RAD-11/14), IOCM KOS C-
 
     // 2. IHE CT [ITI-1] Maintain Time sync
     const ctRes = await ctx.app.inject({ method: 'POST', url: '/api/security/ct/sync' });
-    assert.equal(ctRes.json().withinIheOneSecondThreshold, true);
+    assert.equal(ctRes.json().educational, true);
+    assert.equal(ctRes.json().ntpExecuted, false);
 
     // 3. RAD-11 Image Availability Query via real Study Root C-FIND
     const availRes = await ctx.app.inject({
@@ -181,12 +200,10 @@ test('Phase 5 & 6 server integration: Study Root C-FIND (RAD-11/14), IOCM KOS C-
 
     // 4. IHE WIA DICOMweb QIDO-RS (/api/dicomweb/studies) & WADO-RS (/api/dicomweb/studies/ST-2003)
     const qidoRes = await ctx.app.inject({ method: 'GET', url: '/api/dicomweb/studies' });
-    assert.equal(qidoRes.statusCode, 200);
-    assert.ok(Array.isArray(qidoRes.json()) && qidoRes.json().length >= 1);
+    assert.equal(qidoRes.statusCode, 503, 'Internal lab must not masquerade as Orthanc QIDO-RS');
 
     const wadoRes = await ctx.app.inject({ method: 'GET', url: '/api/dicomweb/studies/ST-2003' });
-    assert.equal(wadoRes.statusCode, 200);
-    assert.equal(wadoRes.json().bitsAllocated, 16);
+    assert.equal(wadoRes.statusCode, 503, 'No JSON pixel sample may be presented as WADO-RS');
 
     // 5. IHE PIX / PDQ [ITI-9 / ITI-21]
     const pdqRes = await ctx.app.inject({ method: 'GET', url: '/api/iti/pix-pdq?name=Alex' });

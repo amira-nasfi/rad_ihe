@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { randomUUID } from 'node:crypto';
 import type { Patient, Study } from '../shared/domain/types';
 
 export const MLLP_START = 0x0b; // <VT>
@@ -132,11 +133,14 @@ export function validateHl7Message(raw: string): Hl7ValidationResult {
   const parsed = parseHl7Message(raw);
   if (!parsed.messageType) errors.push('MSH-9 Message Type is required');
   if (!parsed.controlId) errors.push('MSH-10 Message Control ID is required');
-  if (!parsed.version.startsWith('2.5')) {
+  if (parsed.version !== '2.5.1') {
     errors.push(`MSH-12 Version ID '${parsed.version}' does not match IHE SWF.b HL7 v2.5.1 requirement`);
   }
 
   const segNames = new Set(parsed.segments.map((s) => s.name));
+  if (!['ADT^A04^ADT_A01', 'ADT^A08^ADT_A08', 'ADT^A40^ADT_A39', 'OMG^O19^OMG_O19', 'OMI^O23^OMI_O23'].includes(parsed.messageType)) {
+    errors.push('Unsupported message trigger/structure; supported ADT A04/A08/A40, OMG O19, OMI O23');
+  }
   if (parsed.messageType.startsWith('ADT^')) {
     if (!segNames.has('EVN')) errors.push('ADT message requires EVN segment');
     if (!segNames.has('PID')) errors.push('ADT message requires PID segment');
@@ -153,6 +157,8 @@ export function validateHl7Message(raw: string): Hl7ValidationResult {
   if (pid && !pid.fields[2]?.trim()) {
     errors.push('PID-3 Patient Identifier List is required');
   }
+  if (pid && !pid.fields[2]?.split('^')[3]) errors.push('PID-3.4 assigning authority is required');
+  if (parsed.messageType.startsWith('OMI^') && !segNames.has('IPC')) errors.push('OMI requires IPC imaging identifiers');
 
   return {
     valid: errors.length === 0,
@@ -192,18 +198,29 @@ function formatHl7Name(fullName: string): string {
   return `${family}^${given}^^^`;
 }
 
+function segment(name: string, values: Record<number, string>): string {
+  const fields = Array<string>(Math.max(...Object.keys(values).map(Number)) + 1).fill(''); fields[0] = name;
+  for (const [field, value] of Object.entries(values)) fields[Number(field)] = value;
+  return fields.join('|');
+}
+function patientSegment(patient: Patient): string {
+  return segment('PID', { 1: '1', 3: `${patient.id}^^^${patient.issuer || 'RADFLOW'}^PI`, 5: formatHl7Name(patient.name),
+    7: patient.dob.replace(/-/g, ''), 8: ['M', 'F', 'O', 'U'].includes(patient.sex) ? patient.sex : 'U',
+    18: `DEMO-${patient.id}^^^RADFLOW` });
+}
+
 /**
  * RAD-1 Patient Registration (ADT^A04^ADT_A01) or RAD-12 Patient Update (ADT^A08^ADT_A01).
  */
-export function buildAdtMessage(patient: Patient, event: 'A04' | 'A08' = 'A04', controlId = `RAD1-${Date.now()}`): string {
+export function buildAdtMessage(patient: Patient, event: 'A04' | 'A08' = 'A04', controlId = `RAD1-${randomUUID()}`): string {
   const ts = hl7Timestamp();
   const dob = patient.dob.replace(/-/g, '');
   const sex = ['M', 'F', 'O', 'U'].includes(patient.sex) ? patient.sex : 'O';
-  const struct = 'ADT_A01';
+  const struct = event === 'A08' ? 'ADT_A08' : 'ADT_A01';
   return [
-    `MSH|^~\\&|RADFLOW_ADT|RADFLOW_HOSP|RADFLOW_OF|RADFLOW_DEPT|${ts}||ADT^${event}^${struct}|${controlId}|P|2.5.1|||AL|NE`,
+    `MSH|^~\\&|RADFLOW_ADT|RADFLOW_HOSP|RADFLOW_OF|RADFLOW_DEPT|${ts}||ADT^${event}^${struct}|${controlId}|P|2.5.1`,
     `EVN|${event}|${ts}`,
-    `PID|1||${patient.id}^^^${patient.issuer || 'RADFLOW'}^PI||${formatHl7Name(patient.name)}||${dob}|${sex}`,
+    patientSegment(patient),
     `PV1|1|O|RAD-CLINIC^^^RADFLOW_HOSP||||DR100^SYNTHETIC^PHYSICIAN`,
   ].join('\r');
 }
@@ -211,14 +228,14 @@ export function buildAdtMessage(patient: Patient, event: 'A04' | 'A08' = 'A04', 
 /**
  * RAD-12 / ITI-30 Patient Merge (ADT^A40^ADT_A39).
  */
-export function buildAdtMergeMessage(surviving: Patient, subsumedId: string, controlId = `RAD12-MRG-${Date.now()}`): string {
+export function buildAdtMergeMessage(surviving: Patient, subsumedId: string, controlId = `RAD12-MRG-${randomUUID()}`): string {
   const ts = hl7Timestamp();
   const dob = surviving.dob.replace(/-/g, '');
   const sex = ['M', 'F', 'O', 'U'].includes(surviving.sex) ? surviving.sex : 'O';
   return [
-    `MSH|^~\\&|RADFLOW_ADT|RADFLOW_HOSP|RADFLOW_OF|RADFLOW_DEPT|${ts}||ADT^A40^ADT_A39|${controlId}|P|2.5.1|||AL|NE`,
+    `MSH|^~\\&|RADFLOW_ADT|RADFLOW_HOSP|RADFLOW_OF|RADFLOW_DEPT|${ts}||ADT^A40^ADT_A39|${controlId}|P|2.5.1`,
     `EVN|A40|${ts}`,
-    `PID|1||${surviving.id}^^^${surviving.issuer || 'RADFLOW'}^PI||${formatHl7Name(surviving.name)}||${dob}|${sex}`,
+    patientSegment(surviving),
     `MRG|${subsumedId}^^^${surviving.issuer || 'RADFLOW'}^PI`,
     `PV1|1|O|RAD-CLINIC^^^RADFLOW_HOSP`,
   ].join('\r');
@@ -243,17 +260,17 @@ export function buildOrderMessage(
   const sex = ['M', 'F', 'O', 'U'].includes(patient.sex) ? patient.sex : 'O';
   const orderControl = opts.orderControl ?? 'NW';
   const orderStatus = opts.orderStatus ?? (orderControl === 'CA' || orderControl === 'CR' ? 'CA' : 'SC');
-  const ctrl = opts.controlId ?? `${opts.transaction.replace('-', '')}-${Date.now()}`;
+  const ctrl = opts.controlId ?? `${opts.transaction.replace('-', '')}-${randomUUID()}`;
   const isPlacer = opts.transaction === 'RAD-2';
   const sendApp = isPlacer ? 'RADFLOW_OP' : 'RADFLOW_OF';
   const recvApp = isPlacer ? 'RADFLOW_OF' : 'RADFLOW_OP';
   const priorityCode = study.priority === 'URGENT' ? 'S' : 'R';
 
   return [
-    `MSH|^~\\&|${sendApp}|RADFLOW_HOSP|${recvApp}|RADFLOW_DEPT|${ts}||OMG^O19^OMG_O19|${ctrl}|P|2.5.1|||AL|NE`,
-    `PID|1||${patient.id}^^^${patient.issuer || 'RADFLOW'}^PI||${formatHl7Name(patient.name)}||${dob}|${sex}`,
+    `MSH|^~\\&|${sendApp}|RADFLOW_HOSP|${recvApp}|RADFLOW_DEPT|${ts}||OMG^O19^OMG_O19|${ctrl}|P|2.5.1`,
+    patientSegment(patient),
     `PV1|1|O|RAD-CLINIC^^^RADFLOW_HOSP`,
-    `ORC|${orderControl}|${study.placerOrderNumber}^RADFLOW_OP|${study.fillerOrderNumber}^RADFLOW_OF||${orderStatus}||^^^${ts}^^${priorityCode}||${ts}|||DR200^ORDERING^CLINICIAN`,
+    `ORC|${orderControl}|${study.placerOrderNumber}^RADFLOW_OP|${study.fillerOrderNumber}^RADFLOW_OF||${orderStatus}||||${ts}|||DR200^ORDERING^CLINICIAN`,
     `TQ1|1||||||${ts}||${priorityCode}^${study.priority}^HL70485`,
     `OBR|1|${study.placerOrderNumber}^RADFLOW_OP|${study.fillerOrderNumber}^RADFLOW_OF|${study.requestedProcedureId}^${study.examType}^RADFLOW_PROC|||||||||${study.indication}|||||${study.accessionNumber}|${study.requestedProcedureId}|${study.scheduledSteps[0]?.id ?? `SPS-${study.id}`}||||${study.modality}`,
   ].join('\r');
@@ -272,18 +289,18 @@ export function buildProcedureScheduledMessage(
   const sex = ['M', 'F', 'O', 'U'].includes(patient.sex) ? patient.sex : 'O';
   const tx = opts?.transaction ?? 'RAD-4';
   const orderControl = opts?.orderControl ?? (tx === 'RAD-13' ? 'XO' : 'NW');
-  const ctrl = opts?.controlId ?? `${tx.replace('-', '')}-${Date.now()}`;
+  const ctrl = opts?.controlId ?? `${tx.replace('-', '')}-${randomUUID()}`;
   const schedTs = study.scheduledAt ? hl7Timestamp(new Date(study.scheduledAt)) : ts;
   const priorityCode = study.priority === 'URGENT' ? 'S' : 'R';
 
   return [
-    `MSH|^~\\&|RADFLOW_OF|RADFLOW_DEPT|RADFLOW_IM|RADFLOW_PACS|${ts}||OMI^O23^OMI_O23|${ctrl}|P|2.5.1|||AL|NE`,
-    `PID|1||${patient.id}^^^${patient.issuer || 'RADFLOW'}^PI||${formatHl7Name(patient.name)}||${dob}|${sex}`,
+    `MSH|^~\\&|RADFLOW_OF|RADFLOW_DEPT|RADFLOW_IM|RADFLOW_PACS|${ts}||OMI^O23^OMI_O23|${ctrl}|P|2.5.1`,
+    patientSegment(patient),
     `PV1|1|O|RAD-CLINIC^^^RADFLOW_HOSP`,
-    `ORC|${orderControl}|${study.placerOrderNumber}^RADFLOW_OP|${study.fillerOrderNumber}^RADFLOW_OF||SC||^^^${schedTs}^^${priorityCode}||${ts}`,
+    `ORC|${orderControl}|${study.placerOrderNumber}^RADFLOW_OP|${study.fillerOrderNumber}^RADFLOW_OF||SC||||${ts}`,
     `TQ1|1||||||${schedTs}||${priorityCode}^${study.priority}^HL70485`,
     `OBR|1|${study.placerOrderNumber}^RADFLOW_OP|${study.fillerOrderNumber}^RADFLOW_OF|${study.requestedProcedureId}^${study.examType}^RADFLOW_PROC|||||||||${study.indication}|||||${study.accessionNumber}|${study.requestedProcedureId}|${study.scheduledSteps[0]?.id ?? `SPS-${study.id}`}||||${study.modality}`,
-    `IPC|${study.accessionNumber}|${study.requestedProcedureId}|${study.studyInstanceUid}|${study.scheduledSteps[0]?.id ?? `SPS-${study.id}`}|${study.modality}|${study.examType}^${study.examType}^RADFLOW_PROT|${study.assignedDevice ?? `${study.modality}-01`}`,
+    `IPC|${study.accessionNumber}|${study.requestedProcedureId}|${study.studyInstanceUid}|${study.scheduledSteps[0]?.id ?? `SPS-${study.id}`}|${study.modality}|${study.examType}^${study.examType}^RADFLOW_PROT|||${study.assignedDevice ?? `${study.modality}-01`}`,
   ].join('\r');
 }
 
@@ -304,8 +321,12 @@ export class Hl7MllpEngine {
   private listeningPort: number | null = null;
   public readonly deadLetters: OutboundDeadLetterItem[] = [];
   public readonly receivedMessages: ParsedHl7Message[] = [];
+  private readonly processed = new Map<string, { raw: string; ack: string }>();
+  private readonly outbound = new Set<string>();
 
-  constructor(private readonly getConfig: () => Hl7Config = () => DEFAULT_HL7_CONFIG) {}
+  constructor(private readonly getConfig: () => Hl7Config = () => DEFAULT_HL7_CONFIG,
+    private readonly onMessage?: (message: ParsedHl7Message) => void,
+    private readonly onReceipt?: (raw: string, ack: string, code: 'AA' | 'AE' | 'AR', internal: boolean) => void) {}
 
   start(port = this.getConfig().port): Promise<number> {
     if (this.server && this.listeningPort !== null) {
@@ -314,17 +335,31 @@ export class Hl7MllpEngine {
 
     return new Promise((resolve, reject) => {
       const srv = net.createServer((socket) => {
+        socket.on('error', () => {});
         let acc: Buffer = Buffer.alloc(0);
         socket.on('data', (chunk: Buffer) => {
           acc = Buffer.concat([acc, chunk]);
+          if (acc.length > 1024 * 1024) { socket.destroy(); return; }
           const { messages, remaining } = extractMllpMessages(acc);
           acc = remaining;
           for (const msg of messages) {
             const validation = validateHl7Message(msg);
+            const parsed = validation.parsed;
+            const key = parsed ? `${parsed.sendingApp}|${parsed.sendingFacility}|${parsed.controlId}` : '';
+            const previous = this.processed.get(key);
+            if (previous && previous.raw === msg) { socket.write(wrapMllp(previous.ack)); continue; }
+            if (previous) { socket.write(wrapMllp(buildHl7Ack(parsed, 'AR', ['Control ID reused with different content']))); continue; }
+            if (validation.valid && parsed && !this.outbound.has(parsed.controlId)) {
+              try { this.onMessage?.(parsed); }
+              catch (error) { validation.ackCode = 'AE'; validation.errors.push((error as Error).message); }
+            }
             if (validation.parsed) {
               this.receivedMessages.unshift(validation.parsed);
             }
             const ack = buildHl7Ack(validation.parsed, validation.ackCode, validation.errors);
+            this.onReceipt?.(msg, ack, validation.ackCode, !!parsed && this.outbound.has(parsed.controlId));
+            if (key) this.processed.set(key, { raw: msg, ack });
+            if (this.processed.size > 10000) this.processed.delete(this.processed.keys().next().value!);
             socket.write(wrapMllp(ack));
           }
         });
@@ -366,6 +401,8 @@ export class Hl7MllpEngine {
     const port = opts?.port ?? (this.listeningPort ?? cfg.port);
     const transaction = opts?.transaction ?? 'HL7';
     let lastError = '';
+    const controlId = parseHl7Message(er7Message).controlId;
+    this.outbound.add(controlId);
 
     for (let attempt = 1; attempt <= Math.max(1, cfg.maxRetries); attempt++) {
       try {
@@ -374,6 +411,7 @@ export class Hl7MllpEngine {
         const latencyMs = Date.now() - t0;
         const parsedAck = parseHl7Message(ackRaw);
         const msa = parsedAck.segments.find((s) => s.name === 'MSA');
+        if (msa?.fields[1] !== controlId) throw new Error('ACK MSA-2 does not match MSH-10 control ID');
         const ackCode = ((msa?.fields[0] as 'AA' | 'AE' | 'AR') || 'AE');
         const combinedRaw = [
           `--- Outbound MLLP Frame (${host}:${port}) [${transaction}] ---`,
@@ -381,6 +419,8 @@ export class Hl7MllpEngine {
           `--- Inbound MLLP Acknowledgement (${latencyMs} ms, MSA-1=${ackCode}) ---`,
           ackRaw.replace(/\r/g, '\n'),
         ].join('\n');
+        this.outbound.delete(controlId);
+        if (!['AA', 'AE', 'AR'].includes(ackCode)) throw new Error('Unknown ACK code');
         return { ok: ackCode === 'AA', ackCode, ackRaw, combinedRaw, latencyMs };
       } catch (err) {
         lastError = (err as Error).message;
@@ -395,6 +435,7 @@ export class Hl7MllpEngine {
       attempts: Math.max(1, cfg.maxRetries),
       lastError,
     });
+    this.outbound.delete(controlId);
     throw new Error(`MLLP transport failed after ${cfg.maxRetries} attempts: ${lastError}`);
   }
 

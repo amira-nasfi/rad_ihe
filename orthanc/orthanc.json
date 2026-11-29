@@ -1,24 +1,23 @@
 {
-  "Name": "RadFlow Educational Test PACS (Synthetic Data Only)",
+  "Name": "RadFlow local educational PACS - authorized demonstration data",
   "StorageDirectory": "/var/lib/orthanc/db",
   "IndexDirectory": "/var/lib/orthanc/db",
   "RemoteAccessAllowed": true,
-  "AuthenticationEnabled": true,
-  "RegisteredUsers": {
-    "radflow": "radflow-dev-only"
-  },
+  "AuthenticationEnabled": false,
   "DicomServerEnabled": true,
   "DicomAet": "ORTHANC",
-  "DicomCheckCalledAet": false,
+  "DicomCheckCalledAet": true,
   "DicomPort": 4242,
   "DefaultEncoding": "Utf8",
   "UnknownSopClassAccepted": false,
   "DicomModalities": {
-    "RADFLOW_SCU": ["RADFLOW_SCU", "host.docker.internal", 11112],
-    "CT-01": ["CT-01", "host.docker.internal", 11112],
-    "MR-01": ["MR-01", "host.docker.internal", 11112],
-    "XR-01": ["XR-01", "host.docker.internal", 11112]
+    "RADFLOW_SCU": ["RADFLOW_SCU", "host.docker.internal", 10404],
+    "RADFLOW_DISPLAY": ["RADFLOW_DISPLAY", "host.docker.internal", 10404],
+    "CT-01": ["CT-01", "host.docker.internal", 10404],
+    "MR-01": ["MR-01", "host.docker.internal", 10404],
+    "XR-01": ["XR-01", "host.docker.internal", 10404]
   },
+  "DicomWeb": { "Enable": true, "Root": "/dicom-web/", "EnableWado": true },
   "HttpPort": 8042,
   "HttpDescribeErrors": true
 }
