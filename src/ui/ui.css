@@ -79,8 +79,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ui-dialog-head { display: flex; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-4); }
 
 /* Toast */
-.ui-toasts { position: fixed; bottom: var(--space-5); left: 50%; transform: translateX(-50%); z-index: 60; display: grid; gap: var(--space-2); width: min(560px, 92vw); }
-.ui-toast { display: flex; align-items: center; gap: var(--space-3); background: #142d42; color: #fff; padding: 12px 16px; border-radius: var(--radius); box-shadow: var(--shadow); border-left: 4px solid #2ab0c5; }
+.ui-toasts { position: fixed; bottom: var(--space-5); right: var(--space-5); z-index: 60; display: grid; gap: var(--space-2); width: min(420px, 90vw); pointer-events: none; }
+.ui-toast { pointer-events: auto; display: flex; align-items: center; gap: var(--space-3); background: #142d42; color: #fff; padding: 12px 16px; border-radius: var(--radius); box-shadow: var(--shadow); border-left: 4px solid #2ab0c5; }
 .ui-toast[data-tone='error'] { border-left-color: #ff8d85; }
 .ui-toast[data-tone='success'] { border-left-color: #5fd0a3; }
 .ui-toast button { margin-left: auto; background: none; border: 0; color: inherit; cursor: pointer; padding: 4px; }

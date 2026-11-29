@@ -19,6 +19,8 @@ export function SecurityAuditPanel({
   const { notify } = useToast();
   const [selectedAudit, setSelectedAudit] = useState<AtnaAuditRecord | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [outcomeFilter, setOutcomeFilter] = useState<'ALL' | '0' | '8'>('ALL');
+  const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [ctLog, setCtLog] = useState('Click "Sync NTP Clock [ITI-1]" to verify time synchronization (< 1 second median error).');
   const [username, setUsername] = useState('dr.alex.morgan@radflow.local');
   const [role, setRole] = useState<'ALL' | 'ADT' | 'ORDER_PLACER' | 'DSS_OF' | 'MODALITY' | 'PACS_DISPLAY'>('ALL');
@@ -95,9 +97,13 @@ export function SecurityAuditPanel({
     }
   }
 
-  const filteredAudits = audits.filter((a) =>
-    `${a.eventIdDisplay} ${a.transaction ?? ''} ${a.patientId ?? ''} ${a.userId} ${a.sourceNode}`.toLowerCase().includes(searchQuery.toLowerCase()),
-  );
+  const filteredAudits = audits.filter((a) => {
+    if (outcomeFilter !== 'ALL' && a.outcome !== outcomeFilter) return false;
+    if (roleFilter !== 'ALL' && a.userRole !== roleFilter) return false;
+    return `${a.eventIdDisplay} ${a.transaction ?? ''} ${a.patientId ?? ''} ${a.userId} ${a.userRole} ${a.sourceNode}`
+      .toLowerCase()
+      .includes(searchQuery.toLowerCase());
+  });
 
   return (
     <div className="stack">
@@ -196,12 +202,48 @@ export function SecurityAuditPanel({
         title={`ATNA Audit Record Repository [ITI-20] (${filteredAudits.length} records)`}
         description="Every workflow action automatically generates a standard DICOM / RFC 3881 AuditMessage over Syslog. Click 'Inspect XML' on any entry to view the full audit record."
         actions={
-          <TextField
-            label="Filter audit trail"
-            placeholder="Patient ID, transaction, user or event..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
+          <div className="row">
+            <TextField
+              label="Filter audit trail"
+              placeholder="Patient ID, transaction, user or event..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <SelectField
+              label="Outcome"
+              value={outcomeFilter}
+              onChange={(e) => setOutcomeFilter(e.target.value as 'ALL' | '0' | '8')}
+            >
+              <option value="ALL">All Outcomes</option>
+              <option value="0">0 (Success)</option>
+              <option value="8">8 (Serious Failure)</option>
+            </SelectField>
+            <SelectField
+              label="User Role"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value)}
+            >
+              <option value="ALL">All Roles</option>
+              <option value="ADT">ADT</option>
+              <option value="ORDER_PLACER">ORDER_PLACER</option>
+              <option value="DSS_OF">DSS_OF</option>
+              <option value="MODALITY">MODALITY</option>
+              <option value="PACS_DISPLAY">PACS_DISPLAY</option>
+            </SelectField>
+            {(searchQuery || outcomeFilter !== 'ALL' || roleFilter !== 'ALL') && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setSearchQuery('');
+                  setOutcomeFilter('ALL');
+                  setRoleFilter('ALL');
+                }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
         }
       >
         <div className="ui-table-wrap">

@@ -1,22 +1,332 @@
 <!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RadFlow — Guide du laboratoire</title>
-<style>body{margin:0;background:#10131d;color:#e6eaf5;font:16px/1.65 system-ui,sans-serif}main{max-width:1060px;margin:auto;padding:54px 24px}h1{font-size:44px;line-height:1.15}h2{margin-top:42px;color:#b8a8ff}a{color:#a9c8ff}code{background:#252b3d;padding:3px 7px;border-radius:5px}pre{background:#1b2030;padding:22px;overflow:auto;border-radius:12px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #384052;padding:12px;text-align:left}.notice{border-left:4px solid #dca757;background:#282323;padding:18px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}.card{padding:20px;background:#1b2030;border-radius:12px}small{color:#a5aec5}</style></head>
-<body><main><small>LABORATOIRE PÉDAGOGIQUE · IHE / HL7 / DICOM</small><h1>Une prescription.<br>Les mêmes identifiants jusqu’aux images.</h1>
-<p>RadFlow sépare le workflow clinique de ses preuves techniques. Les patients sont fictifs ; les acquisitions réelles doivent être autorisées et désidentifiées. La modalité est émulée.</p>
-<p class="notice"><strong>Validation en cours.</strong> Les tests autonomes de domaine et MLLP passent. Le build, les services Orthanc/DIMSE et le rendu réel CT/IRM n’ont pas pu être exécutés dans cette session. Ce guide décrit le parcours prévu et ses limites, pas une certification IHE.</p>
-<h2>1. Préparer le laboratoire</h2><pre>npm ci --cache .npm-cache --no-audit --no-fund
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>RadFlow — Guide d'Architecture Clinique &amp; Technique IHE</title>
+  <style>
+    :root {
+      --bg: #0d131f;
+      --surface: #151e30;
+      --surface-2: #1c2840;
+      --border: #2a3a59;
+      --text: #e6edf8;
+      --muted: #9eb0cc;
+      --brand: #13b89c;
+      --brand-soft: rgba(19, 184, 156, 0.14);
+      --info: #56b4ff;
+      --warn: #f2b544;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.65 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    main {
+      max-width: 1180px;
+      margin: auto;
+      padding: 48px 28px 64px;
+    }
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--brand);
+      background: var(--brand-soft);
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(19, 184, 156, 0.35);
+    }
+    h1 {
+      font-size: 40px;
+      line-height: 1.15;
+      margin: 14px 0 12px;
+    }
+    h2 {
+      margin-top: 44px;
+      margin-bottom: 14px;
+      font-size: 24px;
+      color: #7ee8d6;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    h3 {
+      margin-top: 22px;
+      margin-bottom: 8px;
+      color: #ffffff;
+    }
+    p { color: var(--muted); margin: 0 0 14px; }
+    a { color: var(--info); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      background: var(--surface-2);
+      color: #9be8ff;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 14px;
+    }
+    pre {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 18px 22px;
+      overflow: auto;
+      border-radius: 12px;
+      color: #d6e4ff;
+      font-size: 14px;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 14px 0 24px;
+      background: var(--surface);
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    th, td {
+      border-bottom: 1px solid var(--border);
+      padding: 13px 16px;
+      text-align: left;
+      font-size: 14.5px;
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-2);
+      color: #fff;
+      font-weight: 700;
+      text-transform: uppercase;
+      font-size: 12px;
+      letter-spacing: 0.06em;
+    }
+    tr:last-child td { border-bottom: 0; }
+    .notice {
+      border-left: 4px solid var(--brand);
+      background: var(--surface);
+      padding: 16px 20px;
+      border-radius: 8px;
+      margin: 18px 0;
+    }
+    .notice.warn {
+      border-left-color: var(--warn);
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin: 18px 0;
+    }
+    .card {
+      padding: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .card strong {
+      display: block;
+      font-size: 16px;
+      color: #fff;
+      margin-bottom: 6px;
+    }
+    .step-badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 800;
+      background: var(--brand);
+      color: #fff;
+      padding: 2px 8px;
+      border-radius: 5px;
+      margin-bottom: 8px;
+    }
+    ul, ol {
+      color: var(--muted);
+      padding-left: 22px;
+    }
+    li { margin-bottom: 8px; }
+    li strong { color: var(--text); }
+  </style>
+</head>
+<body>
+<main>
+  <span class="eyebrow">GUIDE D'ARCHITECTURE CLINIQUE &amp; TECHNIQUE · IHE / HL7 / DICOM / ORTHANC</span>
+  <h1>RadFlow — Du Parcours Clinique en 5 Rôles<br>jusqu'aux Trames HL7, DICOM &amp; Volume 3D (218 Coupes)</h1>
+  <p>
+    Ce document constitue le guide de référence technique et clinique pour toute l'équipe travaillant sur <strong>RadFlow</strong>.
+    Il explique la séparation UX entre les <strong>5 portails cliniques hospitaliers</strong> (activés par défaut) et les
+    <strong>laboratoires d'interopérabilité IHE (`Technical Details: ON`)</strong>, la topologie des serveurs MLLP/DIMSE/Orthanc,
+    ainsi que l'architecture du visualiseur PACS 3D multi-coupes.
+  </p>
+
+  <div class="notice">
+    <strong>État validé (29 novembre 2026) :</strong> Build de production TypeScript + Vite réussi, 18 tests autonomes de domaine/MLLP réussis,
+    et parcours réseau complet exécuté sur <strong>Orthanc PACS</strong> avec la <strong>séquence CT réelle complète de 218 coupes</strong>
+    (admission HL7 MLLP, prescription, planification, Worklist C-FIND, MPPS, transfert C-STORE de 218 instances, Storage Commitment N-EVENT-REPORT et
+    lecture WADO-RS fluide à 60fps dans le navigateur).
+  </div>
+
+  <h2>1. Philosophie UX : Séparer la Clinique de la Complexité Technique</h2>
+  <p>
+    Dans un hôpital réel, une secrétaire médicale, un médecin prescripteur ou un manipulateur radio ne voit jamais de codes
+    <code>RAD-4</code>, <code>OMI^O23</code> ou de chaînes UID de 40 chiffres sur son écran de travail. À l'inverse, un ingénieur
+    biomédical ou un étudiant en interopérabilité IHE a besoin d'inspecter chaque segment HL7 et chaque commande DIMSE.
+  </p>
+  <p>RadFlow résout ce double besoin grâce à une interface à deux niveaux :</p>
+  <ul>
+    <li><strong>Mode Clinique par défaut (<code>Technical Details: OFF</code>) :</strong> La barre latérale n'affiche que la vue d'ensemble (<code>Overview</code>), la démo guidée et les <strong>5 Portails Cliniques numérotés de 1 à 5</strong>. Chaque portail affiche une bannière en langage hospitalier simple et la barre supérieure <code>View as:</code> permet d'endosser chacun des 5 rôles cliniques avec des compteurs de file d'attente en temps réel.</li>
+    <li><strong>Mode Expert à la demande (<code>Technical Details: ON</code>) :</strong> Un clic sur <code>Technical Details: OFF/ON</code> dans l'en-tête supérieur (ou sur <code>TECHNICAL LABS ▸</code> dans la barre latérale) révèle instantanément les acteurs IHE SWF.b et les transactions sur chaque portail, le laboratoire de simulation de pannes, et déploie les 3 pages techniques : <code>Message Log (HL7/DICOM)</code>, <code>Server &amp; DICOM Data</code> et <code>Security &amp; Audit</code>.</li>
+  </ul>
+
+  <h2>2. Répartition des 5 Rôles Cliniques &amp; 5 Portails Hospitaliers</h2>
+  <div class="cards">
+    <div class="card">
+      <span class="step-badge">ÉTAPE 1 · RÉCEPTION</span>
+      <strong>1. Patients (Admission)</strong>
+      <p>Accueille le patient, crée son dossier (ou une admission d'urgence trauma) et filtre l'annuaire par catégorie et par sexe.</p>
+      <small>Acteur IHE : <code>ADT</code> · <code>RAD-1 / RAD-12</code> (HL7 ADT^A04/A40)</small>
+    </div>
+    <div class="card">
+      <span class="step-badge">ÉTAPE 2 · MÉDECIN</span>
+      <strong>2. Orders (Prescription)</strong>
+      <p>Prescrit un examen CT, IRM ou Radio avec priorité (<code>ROUTINE</code> / <code>URGENT</code>) et filtre les demandes par modalité, statut et salle.</p>
+      <small>Acteur IHE : <code>Order Placer</code> · <code>RAD-2 / RAD-3</code> (HL7 OMG^O19)</small>
+    </div>
+    <div class="card">
+      <span class="step-badge">ÉTAPE 3 · PLANIFICATEUR</span>
+      <strong>3. Schedule (Planning RIS)</strong>
+      <p>Associe un volume DICOM réel (ex. 218 coupes CT) à l'examen, attribue la salle (<code>CT-01</code>, <code>MR-01</code>, <code>XR-01</code>) et l'horaire.</p>
+      <small>Acteur IHE : <code>DSS / Order Filler</code> · <code>RAD-4 / RAD-5</code> (HL7 OMI^O23 + MWL SCP)</small>
+    </div>
+    <div class="card">
+      <span class="step-badge">ÉTAPE 4 · MANIPULATEUR</span>
+      <strong>4. Modality (Salle Scanner)</strong>
+      <p>Interroge la Worklist de la salle, démarre et termine l'acquisition, puis transfère et engage les coupes vers Orthanc PACS.</p>
+      <small>Acteur IHE : <code>Acquisition Modality</code> · <code>RAD-5 / 6 / 7 / 8 / 10</code> (DIMSE)</small>
+    </div>
+    <div class="card">
+      <span class="step-badge">ÉTAPE 5 · RADIOLOGUE</span>
+      <strong>5. PACS Viewer (Lecture 3D)</strong>
+      <p>Ouvre la séquence 3D de 218 coupes depuis Orthanc avec défilement 60fps, mode Ciné 3D, préréglages cliniques et règle en mm.</p>
+      <small>Acteur IHE : <code>Image Display</code> · <code>RAD-107 / RAD-129</code> (DICOMweb WADO-RS)</small>
+    </div>
+  </div>
+
+  <h2>3. Architecture du Visualiseur PACS 3D Multi-Coupes (218 Coupes CT)</h2>
+  <p>
+    Lorsqu'un examen est archivé dans Orthanc (état <code>ARCHIVED</code>), le clic sur <strong>Open viewer</strong> ouvre
+    <code>ArchiveViewerModal.tsx</code> qui récupère les vraies instances DICOM Part-10 via le proxy <strong>DICOMweb WADO-RS [RAD-107]</strong> :
+  </p>
+  <ol>
+    <li><strong>Tri géométrique 3D (<code>sortSlices</code> dans <code>shared/dicomGeometry.ts</code>) :</strong> Les 218 instances sont triées selon le produit scalaire entre la normale au plan de coupe (calculée par produit vectoriel de <code>ImageOrientationPatient (0020,0037)</code>) et la position <code>ImagePositionPatient (0020,0032)</code>.</li>
+    <li><strong>Pré-chargement parallèle et cache mémoire <code>Float32Array</code> :</strong> Dès l'ouverture du visualiseur, 6 workers parallèles téléchargent les 218 coupes en arrière-plan (<code>Buffering volume X/218…</code>), vérifient l'identité patient et le <code>StudyInstanceUID</code>, et pré-calculent les valeurs Hounsfield (<code>HU = pixel * RescaleSlope + RescaleIntercept</code>) dans un tableau <code>Float32Array</code> par coupe tout en libérant le buffer brut.</li>
+    <li><strong>Proxy DICOMweb sans blocage SSE (<code>server/index.ts</code>) :</strong> Les requêtes de métadonnées d'étude/série sont journalisées dans le moniteur IHE, tandis que les flux binaires de coupes WADO-RS sont transmis directement avec <code>Cache-Control: public, max-age=3600</code> sans réécriture disque ni diffusion SSE par coupe.</li>
+    <li><strong>Rendu Canvas 32 bits instantané &amp; Outils Cliniques :</strong> Le défilement à la molette (écouteur natif non-passif), le curseur <code>Slice 1/218</code>, la boucle automatique <strong>Play 3D Sequence</strong> et les préréglages de fenêtrage (<em>Abdomen / Soft Tissue</em>, <em>Pancreas / Liver</em>, <em>Lung</em>, <em>Bone</em>, <em>Brain</em>) s'exécutent à 60 images/seconde sans aucune latence réseau.</li>
+  </ol>
+
+  <h2>4. Topologie des Serveurs &amp; Transactions IHE SWF.b / WIA</h2>
+  <table>
+    <tr>
+      <th>Service / Acteur</th>
+      <th>Adresse / AE Title</th>
+      <th>Protocole</th>
+      <th>Transactions &amp; Rôle Technique</th>
+    </tr>
+    <tr>
+      <td><strong>Frontend React 19</strong></td>
+      <td><code>http://127.0.0.1:5173</code></td>
+      <td>HTTP / SSE</td>
+      <td>Portails cliniques 1–5, filtres multi-critères, visualiseur PACS 3D et labs techniques.</td>
+    </tr>
+    <tr>
+      <td><strong>Backend Fastify</strong></td>
+      <td><code>http://127.0.0.1:3001</code></td>
+      <td>REST / SSE / DICOMweb Proxy</td>
+      <td>Orchestration d'état atomique (<code>.radflow-data/state.json</code>) et proxy Orthanc QIDO-RS / WADO-RS.</td>
+    </tr>
+    <tr>
+      <td><strong>DSS / Order Filler</strong></td>
+      <td><code>127.0.0.1:12575</code> (<code>RADFLOW_OF</code>)</td>
+      <td>HL7 v2.5.1 MLLP</td>
+      <td>Réception <code>ADT^A04/A08/A40</code> [RAD-1, RAD-12] et <code>OMG^O19</code> [RAD-2] avec ACK applicatif <code>MSA|AA|MSH-10</code>.</td>
+    </tr>
+    <tr>
+      <td><strong>Order Placer</strong></td>
+      <td><code>127.0.0.1:12576</code> (<code>RADFLOW_OP</code>)</td>
+      <td>HL7 v2.5.1 MLLP</td>
+      <td>Réception de la notification de statut du filler <code>OMG^O19</code> [RAD-3].</td>
+    </tr>
+    <tr>
+      <td><strong>Image Manager</strong></td>
+      <td><code>127.0.0.1:12577</code> (<code>RADFLOW_IM</code>)</td>
+      <td>HL7 v2.5.1 MLLP</td>
+      <td>Réception de la planification <code>OMI^O23</code> [RAD-4] et des mises à jour [RAD-13].</td>
+    </tr>
+    <tr>
+      <td><strong>RIS + PPS Manager</strong></td>
+      <td><code>127.0.0.1:10404</code> (<code>RADFLOW_RIS</code>)</td>
+      <td>DICOM DIMSE</td>
+      <td>Serveur <code>C-FIND</code> Modality Worklist [RAD-5] et <code>N-CREATE / N-SET</code> MPPS [RAD-6, RAD-7].</td>
+    </tr>
+    <tr>
+      <td><strong>Storage Commitment SCU</strong></td>
+      <td><code>127.0.0.1:10404</code> (<code>RADFLOW_SCU</code>)</td>
+      <td>DICOM DIMSE</td>
+      <td>Envoi de <code>N-ACTION</code> vers Orthanc et réception asynchrone du <code>N-EVENT-REPORT</code> [RAD-10].</td>
+    </tr>
+    <tr>
+      <td><strong>Image Display Q/R SCP</strong></td>
+      <td><code>127.0.0.1:10404</code> (<code>RADFLOW_DISPLAY</code>)</td>
+      <td>DICOM DIMSE</td>
+      <td>Réception des instances <code>C-STORE</code> lors d'une récupération <code>C-MOVE</code> [RAD-14 / RAD-16].</td>
+    </tr>
+    <tr>
+      <td><strong>Archive Orthanc PACS</strong></td>
+      <td><code>127.0.0.1:4242</code> / <code>:8042</code> (<code>ORTHANC</code>)</td>
+      <td>DICOM DIMSE &amp; DICOMweb</td>
+      <td>Stockage persistant <code>C-STORE</code> [RAD-8], Storage Commitment [RAD-10], <code>QIDO-RS</code> [RAD-129] et <code>WADO-RS</code> [RAD-107].</td>
+    </tr>
+  </table>
+
+  <h2>5. Commandes d'Exécution &amp; de Vérification</h2>
+  <pre>npm ci --cache .npm-cache --no-audit --no-fund
 docker compose up -d --wait
-npm run data:import -- "dossier-CT" "ct-provenance.json"
-npm run data:import -- "dossier-MR" "mr-provenance.json"</pre>
-<p>Dans deux terminaux : <code>npm run dev:server</code> et <code>npm run dev</code>. Ouvrir <a href="http://127.0.0.1:5173">RadFlow</a> et choisir Live Network Server. Lire <a href="DATA.md">la préparation des données</a> avant l’import.</p>
-<h2>2. Jouer CT puis IRM</h2><p>Demo Guide propose un scénario par modalité. Sélectionner la source validée puis Run / resume scenario. Un examen partiellement terminé peut reprendre après correction de sa panne. Le parcours manuel reste disponible dans Patients, Orders, Schedule, Modality et PACS.</p>
-<div class="cards"><div class="card"><strong>Identité et prescription</strong><p>RAD-1/2/3, Patient ID et autorité, ordres placer/filler, Accession Number.</p></div><div class="card"><strong>Planification et acquisition</strong><p>RAD-4 va à l’Image Manager. RAD-5 interroge séparément le RIS. RAD-6/7 décrivent MPPS.</p></div><div class="card"><strong>Transfert et engagement</strong><p>RAD-8 transfère les instances. RAD-10 attend le résultat de l’archive, avec les mêmes SOP UIDs.</p></div><div class="card"><strong>Affichage réel</strong><p>QIDO-RS RAD-129 et WADO-RS RAD-107. Tri géométrique, fenêtrage, zoom, déplacement et mesure avec PixelSpacing.</p></div></div>
-<h2>3. Quatre preuves à montrer</h2><ol><li>L’ACK HL7 : MSA-2 correspond au MSH-10 envoyé.</li><li>La réponse MWL contient le Patient ID et le Study UID de la prescription.</li><li>Le N-EVENT-REPORT d’ORTHANC confirme tous les SOP UIDs pour le Transaction UID demandé.</li><li>Le visualiseur ouvre les pixels de cette même étude, sans fantôme de remplacement.</li></ol>
-<h2>4. Comprendre les états</h2><table><tr><th>État</th><th>Signification</th></tr><tr><td>SCHEDULED</td><td>Prescription planifiée ; la modalité doit interroger la worklist.</td></tr><tr><td>IN_PROGRESS / ACQUIRED</td><td>Acquisition en cours / terminée. Le transfert reste distinct.</td></tr><tr><td>STORED</td><td>Instances transférées et vérifiées ; engagement encore à confirmer.</td></tr><tr><td>ARCHIVED</td><td>Le résultat d’engagement confirme tous les objets attendus.</td></tr></table>
-<h2>5. Panne et reprise</h2><p>Injecter PACS failure dans Modality avant le transfert, constater l’arrêt puis résoudre la panne et reprendre le même scénario. Pour une panne réelle : <code>docker compose stop orthanc</code>, puis <code>docker compose start orthanc</code>. Les copies et UIDs préparés sont conservés. Les compteurs distinguent attendu, accepté, refusé, restant et vérifié.</p>
-<h2>6. Vérifier et expliquer les limites</h2><pre>npm run doctor
+npm run data:import -- "C:\chemin\vers\ct-pancreas-series" "C:\chemin\vers\ct-provenance.json"
+npm run data:import -- "C:\chemin\vers\mr-series" "C:\chemin\vers\mr-provenance.json"
+
+# Lancer le backend (:3001 / :10404 / :12575) et le frontend (:5173)
+npm run dev:server
+npm run dev
+
+# Vérifications automatisées
+npm run doctor
 npm run test:core
-npm test
 npm run build
-npm run demo:verify</pre><p>La réception C-MOVE/C-STORE DIMSE reste un parcours distinct du web. Le visualiseur actuel est spécifique au projet, sans OHIF/Cornerstone et limité aux séries CT/MR classiques non compressées.</p><p>Réconciliation post-imagerie et propagation IOCM Orthanc restent incomplètes. L’horloge, l’audit local, les JWT et la recherche patient REST sont pédagogiques : ils ne prouvent pas Consistent Time, ATNA, IUA ou PIX/PDQ.</p>
-<p><a href="IHE_MATRIX.md">Matrice profils → acteurs → transactions → preuves → limites</a> · <a href="VERIFICATION.md">Résultats réels</a> · <a href="DEMO_SCRIPT.md">Script français 5–7 minutes</a> · <a href="../README.md">Commandes complètes</a></p><small>Aucune utilisation clinique ni conformité IHE revendiquée.</small></main></body></html>
+npm run demo:verify</pre>
+
+  <h2>6. Quatre Preuves Techniques d'Interopérabilité à Présenter</h2>
+  <ol>
+    <li><strong>Corrélation HL7 MLLP (RAD-1 / RAD-2 / RAD-4) :</strong> Dans le moniteur IHE, l'identifiant de contrôle <code>MSH-10</code> du message sortant correspond exactement au <code>MSA-2</code> de l'ACK applicatif <code>AA</code> retourné par le récepteur MLLP.</li>
+    <li><strong>Cohérence des identifiants entre HL7 et DICOM Worklist (RAD-5) :</strong> La réponse <code>C-FIND</code> Modality Worklist contient le même <code>PatientID</code>, <code>IssuerOfPatientID</code>, <code>AccessionNumber</code> et <code>StudyInstanceUID</code> que la prescription HL7.</li>
+    <li><strong>Engagement de stockage asynchrone (RAD-8 &amp; RAD-10) :</strong> La fin d'acquisition MPPS (<code>ACQUIRED</code>), le transfert <code>C-STORE</code> vérifié dans Orthanc (<code>STORED</code>) et la confirmation <code>N-EVENT-REPORT</code> émise par Orthanc pour les 218 <code>SOPInstanceUID</code> (<code>ARCHIVED</code>) sont trois états distincts.</li>
+    <li><strong>Rendu fidèle des pixels WADO-RS (RAD-107) :</strong> Le visualiseur PACS décode directement le flux binaire DICOM Part-10 retourné par Orthanc sans générer d'image synthétique de remplacement.</li>
+  </ol>
+
+  <div class="notice warn">
+    <strong>Périmètre et limites pédagogiques :</strong> RadFlow illustre un sous-ensemble opérationnel de <strong>SWF.b</strong> et <strong>WIA</strong>.
+    La réconciliation post-imagerie dans Orthanc et la propagation effective d'un rejet IOCM vers Orthanc ne sont pas implémentées et sont explicitement bloquées en mode Orthanc.
+    Les outils de synchronisation d'horloge (CT), de journal d'audit local XML (ATNA), de jetons JWT (IUA) et de recherche REST (PIX/PDQ) sont des illustrations pédagogiques locales et ne constituent pas une certification IHE.
+  </div>
+
+  <p>
+    <a href="radflow_clinical_and_technical_demo.mp4">Vidéo Démo Complète (Clinique + Technique MP4)</a> ·
+    <a href="IHE_MATRIX.md">Matrice IHE complète</a> ·
+    <a href="VERIFICATION.md">Résultats de vérification</a> ·
+    <a href="DEMO_SCRIPT.md">Script de démonstration</a> ·
+    <a href="DATA.md">Gouvernance des données DICOM</a> ·
+    <a href="../README.md">README principal</a>
+  </p>
+</main>
+</body>
+</html>

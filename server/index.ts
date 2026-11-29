@@ -783,15 +783,18 @@ export async function createRadFlowServer(opts?: ServerRuntimeOptions): Promise<
       const started = Date.now();
       const path = req.raw.url.replace(/^\/api\/dicomweb/, '/dicom-web');
       const upstream = await orthancRequest(dicomConfig, path, { headers: { Accept: req.headers.accept || 'application/dicom+json' } });
-      const transaction = /\/instances\/[^/]+($|\?)/.test(path) || path.includes('/metadata') ? 'RAD-107' : 'RAD-129';
-      state.events.unshift({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorFrom: 'Image Display', actorTo: 'Orthanc DICOMweb',
-        operation: 'DICOMweb ' + transaction, protocol: 'DICOMweb (WIA)', transaction, mode: 'network', status: 'SUCCESS',
-        durationMs: Date.now() - started, correlationId: crypto.randomUUID(),
-        studyId: state.studies.find(s => path.includes(s.studyInstanceUid))?.id,
-        raw: 'GET ' + path + '\nHTTP ' + upstream.status + '\nContent-Type: ' + upstream.headers.get('content-type'), payload: JSON.stringify({path,status:upstream.status}) });
-      broadcastState();
+      const isInstanceBinary = /\/instances\/[^/]+($|\?)/.test(path);
+      const transaction = isInstanceBinary || path.includes('/metadata') ? 'RAD-107' : 'RAD-129';
+      if (!isInstanceBinary) {
+        state.events.unshift({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorFrom: 'Image Display', actorTo: 'Orthanc DICOMweb',
+          operation: 'DICOMweb ' + transaction, protocol: 'DICOMweb (WIA)', transaction, mode: 'network', status: 'SUCCESS',
+          durationMs: Date.now() - started, correlationId: crypto.randomUUID(),
+          studyId: state.studies.find(s => path.includes(s.studyInstanceUid))?.id,
+          raw: 'GET ' + path + '\nHTTP ' + upstream.status + '\nContent-Type: ' + upstream.headers.get('content-type'), payload: JSON.stringify({path,status:upstream.status}) });
+        broadcastState();
+      }
       reply.header('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
-      reply.header('Cache-Control', 'no-store');
+      reply.header('Cache-Control', isInstanceBinary ? 'public, max-age=3600' : 'no-store');
       return reply.send(Buffer.from(await upstream.arrayBuffer()));
     } catch (error) { return reply.code(502).send({ error: (error as Error).message }); }
   };

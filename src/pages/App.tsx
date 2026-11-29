@@ -58,59 +58,28 @@ import { SequenceDiagram } from '../components/SequenceDiagram';
 import { NetworkSettingsPanel } from '../components/NetworkSettingsPanel';
 import { RadFlowLogo } from '../components/RadFlowLogo';
 import { SecurityAuditPanel } from '../components/SecurityAuditPanel';
+import {
+  PortalIdentityBanner,
+  ROLE_DIRECTORY,
+  RoleRepartitionMatrix,
+  RoleSwitcherBar,
+  type ActorRole,
+  type PageId,
+} from '../components/RolePortalHeader';
 
-type PageId =
-  | 'Overview'
-  | 'Patients'
-  | 'Orders'
-  | 'Schedule'
-  | 'Modality'
-  | 'PACS'
-  | 'IHE Monitor'
-  | 'Network & IHE'
-  | 'Security & ATNA'
-  | 'Demo Guide';
+const CLINICAL_NAV_ITEMS: Array<[PageId, string, typeof LayoutDashboard]> = [
+  ['Patients', '1. Patients', Users],
+  ['Orders', '2. Orders', ListOrdered],
+  ['Schedule', '3. Schedule', CalendarDays],
+  ['Modality', '4. Modality', Radio],
+  ['PACS', '5. PACS Viewer', Database],
+];
 
-type ActorRole =
-  | 'ALL'
-  | 'ADT'
-  | 'ORDER_PLACER'
-  | 'DSS_OF'
-  | 'MODALITY'
-  | 'PACS_DISPLAY';
-
-const ROLE_LABELS: Record<ActorRole, { title: string; subtitle: string; allowedPages: PageId[] }> = {
-  ALL: {
-    title: 'All Views',
-    subtitle: 'Full access across registration, ordering, scheduling, scanner room, archive and security audit',
-    allowedPages: ['Overview', 'Patients', 'Orders', 'Schedule', 'Modality', 'PACS', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
-  },
-  ADT: {
-    title: 'Front Desk Registration',
-    subtitle: 'Registers patients, emergency trauma arrivals and merges duplicate records',
-    allowedPages: ['Overview', 'Patients', 'IHE Monitor', 'Security & ATNA', 'Demo Guide'],
-  },
-  ORDER_PLACER: {
-    title: 'Ordering Physician',
-    subtitle: 'Requests or cancels imaging examinations for patients',
-    allowedPages: ['Overview', 'Patients', 'Orders', 'IHE Monitor', 'Security & ATNA', 'Demo Guide'],
-  },
-  DSS_OF: {
-    title: 'Radiology Scheduler',
-    subtitle: 'Assigns imaging rooms and reschedules appointment times',
-    allowedPages: ['Overview', 'Orders', 'Schedule', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
-  },
-  MODALITY: {
-    title: 'Scanner Technologist',
-    subtitle: 'Checks the room worklist, performs or discontinues the scan and sends images to the archive',
-    allowedPages: ['Overview', 'Modality', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
-  },
-  PACS_DISPLAY: {
-    title: 'Radiologist / Image Review',
-    subtitle: 'Opens archived examinations in the image viewer and performs quality review',
-    allowedPages: ['Overview', 'PACS', 'IHE Monitor', 'Network & IHE', 'Security & ATNA', 'Demo Guide'],
-  },
-};
+const TECHNICAL_NAV_ITEMS: Array<[PageId, string, typeof LayoutDashboard]> = [
+  ['IHE Monitor', 'Message Log (HL7/DICOM)', Activity],
+  ['Network & IHE', 'Server & DICOM Data', Network],
+  ['Security & ATNA', 'Security & Audit', ShieldCheck],
+];
 
 const NAV_ITEMS: Array<[PageId, typeof LayoutDashboard]> = [
   ['Overview', LayoutDashboard],
@@ -218,6 +187,8 @@ function RadFlowWorkspace({
   });
 
   const [patientSearch, setPatientSearch] = useState('');
+  const [patientCategoryFilter, setPatientCategoryFilter] = useState<'ALL' | 'STANDARD' | 'TRAUMA' | 'MERGED' | 'WITH_STUDIES'>('ALL');
+  const [patientSexFilter, setPatientSexFilter] = useState<'ALL' | 'F' | 'M' | 'X'>('ALL');
   const [selectedPatient, setSelectedPatient] = useState('RAD-1001');
   const [device, setDevice] = useState('CT-01');
   const [mwlPatientFilter, setMwlPatientFilter] = useState('');
@@ -227,6 +198,7 @@ function RadFlowWorkspace({
   const [timelineStudy, setTimelineStudy] = useState<Study | null>(null);
   const [viewerStudy, setViewerStudy] = useState<Study | null>(null);
 
+  const [monitorSearch, setMonitorSearch] = useState('');
   const [protocolFilter, setProtocolFilter] = useState('All protocols');
   const [transactionFilter, setTransactionFilter] = useState('All transactions');
   const [statusFilter, setStatusFilter] = useState('All statuses');
@@ -242,6 +214,7 @@ function RadFlowWorkspace({
   const [mergeSurviving, setMergeSurviving] = useState('RAD-1001');
   const [mergeSubsumed, setMergeSubsumed] = useState('RAD-1002');
   const [activeToken, setActiveToken] = useState<string | null>(null);
+  const [showTechnicalTools, setShowTechnicalTools] = useState(false);
 
   const isTechnicalPage =
     page === 'IHE Monitor' || page === 'Network & IHE' || page === 'Security & ATNA' || page === 'Demo Guide';
@@ -381,10 +354,43 @@ function RadFlowWorkspace({
   }, [playing, step, state]);
 
   const activePatient = state.patients.find((p) => p.id === selectedPatient);
-  const roleInfo = ROLE_LABELS[role];
-  const visibleNav = NAV_ITEMS.filter(([name]) => roleInfo.allowedPages.includes(name));
+  const roleInfo = ROLE_DIRECTORY[role];
+  const visibleClinicalNav = CLINICAL_NAV_ITEMS.filter(([name]) => roleInfo.allowedPages.includes(name));
+  const visibleTechnicalNav = TECHNICAL_NAV_ITEMS.filter(([name]) => roleInfo.allowedPages.includes(name));
+
+  function handleSelectRole(nextRole: ActorRole, jumpToPortal = false) {
+    setRole(nextRole);
+    const meta = ROLE_DIRECTORY[nextRole];
+    if (jumpToPortal) {
+      navigate(meta.primaryPage);
+    } else if (!meta.allowedPages.includes(page)) {
+      navigate(meta.primaryPage);
+    }
+  }
+
+  function getNavBadgeCount(navPage: PageId): number | null {
+    switch (navPage) {
+      case 'Patients':
+        return state.patients.filter((p) => !p.mergedInto).length;
+      case 'Orders':
+        return state.studies.length;
+      case 'Schedule':
+        return state.studies.filter((s) => s.status === 'REQUESTED').length;
+      case 'Modality':
+        return state.studies.filter((s) => ['SCHEDULED', 'IN_PROGRESS', 'ACQUIRED', 'STORED'].includes(s.status)).length;
+      case 'PACS':
+        return state.studies.filter((s) => s.status === 'ARCHIVED').length;
+      case 'IHE Monitor':
+        return state.events.length;
+      case 'Security & ATNA':
+        return state.audits?.length ?? 0;
+      default:
+        return null;
+    }
+  }
 
   const filteredEvents = useMemo(() => {
+    const q = monitorSearch.trim().toLowerCase();
     return state.events.filter((e) => {
       if (protocolFilter !== 'All protocols' && e.protocol !== protocolFilter) return false;
       if (transactionFilter !== 'All transactions' && (e.transaction ?? 'INTERNAL') !== transactionFilter) return false;
@@ -392,9 +398,13 @@ function RadFlowWorkspace({
       if (studyFilter !== 'All studies' && e.studyId !== studyFilter) return false;
       if (profileFilter === 'WIA' && !['RAD-129', 'RAD-107'].includes(e.transaction || '')) return false;
       if (profileFilter === 'SWF.b' && !/^RAD-(1|2|3|4|5|6|7|8|10|12|13|14|16)(\b|$)/.test(e.transaction || '')) return false;
+      if (q) {
+        const hay = `${e.operation} ${e.transaction ?? ''} ${e.actorFrom} ${e.actorTo} ${e.protocol} ${e.studyId ?? ''} ${e.raw ?? ''} ${e.payload ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [state.events, protocolFilter, transactionFilter, statusFilter, studyFilter, profileFilter]);
+  }, [state.events, protocolFilter, transactionFilter, statusFilter, studyFilter, profileFilter, monitorSearch]);
 
   function formData(e: React.FormEvent<HTMLFormElement>): Record<string, string> {
     e.preventDefault();
@@ -465,52 +475,105 @@ function RadFlowWorkspace({
           <RadFlowLogo />
         </a>
 
-        <div className="sidebar-label">RADIOLOGY WORKSPACE</div>
-        <nav aria-label="Main navigation">
-          {visibleNav.map(([name, Icon]) => (
-            <button
-              key={name}
-              type="button"
-              className={page === name ? 'active' : ''}
-              onClick={() => navigate(name)}
-            >
-              <Icon size={18} />
-              <span>{name}</span>
-              {name === 'IHE Monitor' && <span className="count">{state.events.length}</span>}
-            </button>
-          ))}
+        <div className="sidebar-label">HOSPITAL WORKSPACE</div>
+        <nav aria-label="Overview navigation">
+          <button
+            type="button"
+            className={page === 'Overview' ? 'active' : ''}
+            onClick={() => navigate('Overview')}
+          >
+            <LayoutDashboard size={18} />
+            <span>Overview</span>
+          </button>
+          <button
+            type="button"
+            className={page === 'Demo Guide' ? 'active' : ''}
+            onClick={() => navigate('Demo Guide')}
+          >
+            <BookOpen size={18} />
+            <span>Guided Demo</span>
+          </button>
         </nav>
+
+        {visibleClinicalNav.length > 0 && (
+          <>
+            <div className="sidebar-label">5 CLINICAL PORTALS</div>
+            <nav aria-label="Clinical workflow portals">
+              {visibleClinicalNav.map(([name, label, Icon]) => {
+                const count = getNavBadgeCount(name);
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    className={page === name ? 'active' : ''}
+                    onClick={() => navigate(name)}
+                  >
+                    <Icon size={18} />
+                    <span>{label}</span>
+                    {count !== null && <span className="count">{count}</span>}
+                  </button>
+                );
+              })}
+            </nav>
+          </>
+        )}
+
+        {visibleTechnicalNav.length > 0 && (
+          <>
+            <button
+              type="button"
+              className="sidebar-toggle-label"
+              onClick={() => setShowTechnicalTools((v) => !v)}
+              title="Show or hide technical HL7, DICOM, and Security pages"
+            >
+              <span>TECHNICAL LABS</span>
+              <span>{showTechnicalTools || isTechnicalPage ? '▾' : '▸'}</span>
+            </button>
+            {(showTechnicalTools || isTechnicalPage) && (
+              <nav aria-label="Technical interoperability navigation">
+                {visibleTechnicalNav.map(([name, label, Icon]) => {
+                  const count = getNavBadgeCount(name);
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      className={page === name ? 'active' : ''}
+                      onClick={() => navigate(name)}
+                    >
+                      <Icon size={18} />
+                      <span>{label}</span>
+                      {count !== null && <span className="count">{count}</span>}
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
+          </>
+        )}
       </aside>
 
       <div className="workspace">
         <header className="workspace-header">
           <div className="breadcrumb">
             Workspace <ChevronRight size={14} /> <strong>{page}</strong>
+            {role !== 'ALL' && (
+              <>
+                <ChevronRight size={14} />
+                <Badge tone="brand">{roleInfo.title}</Badge>
+              </>
+            )}
           </div>
 
           <div className="header-actions">
-            <label className="role-switcher" title={roleInfo.subtitle}>
-              <UserCheck size={14} />
-              <span className="sr-only">Active View Role</span>
-              <select
-                aria-label="Active View Role"
-                value={role}
-                onChange={(e) => {
-                  const nextRole = e.target.value as ActorRole;
-                  setRole(nextRole);
-                  if (!ROLE_LABELS[nextRole].allowedPages.includes(page)) {
-                    navigate('Overview');
-                  }
-                }}
-              >
-                <option value="ALL">Role: All Views</option>
-                <option value="ADT">Role: Front Desk Registration</option>
-                <option value="ORDER_PLACER">Role: Ordering Physician</option>
-                <option value="DSS_OF">Role: Radiology Scheduler</option>
-                <option value="MODALITY">Role: Scanner Technologist</option>
-                <option value="PACS_DISPLAY">Role: Radiologist / Viewer</option>
-              </select>
-            </label>
+            <Button
+              size="sm"
+              variant={showTechnicalTools ? 'primary' : 'ghost'}
+              onClick={() => setShowTechnicalTools((v) => !v)}
+              title="Toggle technical IHE / HL7 / DICOM details across the app"
+            >
+              <Activity size={14} />
+              {showTechnicalTools ? 'Technical Details: ON' : 'Technical Details: OFF'}
+            </Button>
 
             <Button
               size="sm"
@@ -538,33 +601,29 @@ function RadFlowWorkspace({
           </div>
         </header>
 
+        <RoleSwitcherBar activeRole={role} state={state} onSelectRole={handleSelectRole} />
+
         <main>
           <div className="page-title">
             <div>
               <span className="eyebrow">
                 {isTechnicalPage
-                  ? 'IHE SCHEDULED WORKFLOW.B · TECHNICAL INTEROPERABILITY LAB'
-                  : 'RADIOLOGY DEPARTMENT WORKFLOW · EDUCATIONAL SIMULATOR'}
+                  ? 'TECHNICAL INTEROPERABILITY & MESSAGE INSPECTOR'
+                  : 'RADIOLOGY HOSPITAL WORKFLOW'}
               </span>
               <h1>{page === 'Overview' ? 'Radiology, in flow.' : page}</h1>
               <p>
                 {role !== 'ALL'
-                  ? `${roleInfo.title} — ${roleInfo.subtitle}`
+                  ? `${roleInfo.title} — ${roleInfo.plainSummary}`
                   : page === 'Overview'
-                    ? 'A connected view of every examination, from patient registration to archived study.'
+                    ? 'Follow every patient examination from reception desk to 3D image review.'
                     : isTechnicalPage
-                      ? 'Explore the IHE actors, HL7/DICOM transactions, and wire exchanges behind the workflow.'
-                      : 'Manage patients, imaging orders, room schedules, acquisition and image review.'}
+                      ? 'Inspect the HL7 and DICOM messages exchanged behind the scenes.'
+                      : 'Manage patients, exam requests, room schedules, scanning, and 3D image viewing.'}
               </p>
             </div>
             <Badge tone={mode === 'server' ? 'ok' : 'brand'}>
-              {isTechnicalPage
-                ? mode === 'server'
-                  ? 'LIVE DIMSE + HL7 v2.5.1'
-                  : 'SIMULATION'
-                : mode === 'server'
-                  ? 'CONNECTED'
-                  : 'SIMULATION'}
+              {mode === 'server' ? 'LIVE SERVER & ORTHANC PACS' : 'BROWSER SIMULATOR'}
             </Badge>
           </div>
 
@@ -573,6 +632,15 @@ function RadFlowWorkspace({
               Browser storage unavailable. Changes persist only for this session.
             </Banner>
           )}
+
+          <PortalIdentityBanner
+            page={page}
+            activeRole={role}
+            state={state}
+            showTechnical={showTechnicalTools}
+            onSelectRole={handleSelectRole}
+            onNavigate={navigate}
+          />
 
           {page === 'Overview' && (
             <div className="stack">
@@ -629,6 +697,13 @@ function RadFlowWorkspace({
                   </span>
                 </div>
               </section>
+
+              <RoleRepartitionMatrix
+                activeRole={role}
+                state={state}
+                showTechnical={showTechnicalTools}
+                onSelectRole={handleSelectRole}
+              />
 
               <Panel
                 title="The examination pathway"
@@ -766,82 +841,172 @@ function RadFlowWorkspace({
                 </form>
               </Panel>
 
-              <Panel
-                title="Reconcile & Merge Duplicate or Temporary Patient Records"
-                description="When an emergency trauma patient is later identified (or duplicate records are discovered), merge the temporary record into the permanent patient record to automatically reconcile all linked imaging studies."
-              >
-                <form
-                  className="ui-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void act({
-                      type: 'mergePatients',
-                      survivingId: mergeSurviving,
-                      subsumedId: mergeSubsumed,
-                    });
-                  }}
-                >
-                  <SelectField
-                    label="Permanent Record (Surviving Patient)"
-                    value={mergeSurviving}
-                    onChange={(e) => setMergeSurviving(e.target.value)}
+              <details className="clean-details">
+                <summary>
+                  <strong>Merge Duplicate or Emergency Trauma Patient Records</strong>
+                  <span className="muted"> — Click to expand when reconciling a temporary trauma arrival with a permanent patient record</span>
+                </summary>
+                <div style={{ marginTop: 14 }}>
+                  <form
+                    className="ui-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void act({
+                        type: 'mergePatients',
+                        survivingId: mergeSurviving,
+                        subsumedId: mergeSubsumed,
+                      });
+                    }}
                   >
-                    {state.patients
-                      .filter((p) => !p.mergedInto)
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} · {p.id}
-                        </option>
-                      ))}
-                  </SelectField>
-                  <SelectField
-                    label="Temporary / Duplicate Record (To Merge)"
-                    value={mergeSubsumed}
-                    onChange={(e) => setMergeSubsumed(e.target.value)}
-                  >
-                    {state.patients
-                      .filter((p) => !p.mergedInto)
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} · {p.id} {p.temporary ? '(Emergency Temp)' : ''}
-                        </option>
-                      ))}
-                  </SelectField>
-                  <Button type="submit">Merge Records & Reconcile Studies</Button>
-                </form>
-              </Panel>
+                    <SelectField
+                      label="Permanent Record (Keep)"
+                      value={mergeSurviving}
+                      onChange={(e) => setMergeSurviving(e.target.value)}
+                    >
+                      {state.patients
+                        .filter((p) => !p.mergedInto)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} · {p.id}
+                          </option>
+                        ))}
+                    </SelectField>
+                    <SelectField
+                      label="Temporary / Duplicate Record (Merge)"
+                      value={mergeSubsumed}
+                      onChange={(e) => setMergeSubsumed(e.target.value)}
+                    >
+                      {state.patients
+                        .filter((p) => !p.mergedInto)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} · {p.id} {p.temporary ? '(Emergency Temp)' : ''}
+                          </option>
+                        ))}
+                    </SelectField>
+                    <Button type="submit">Merge Records</Button>
+                  </form>
+                </div>
+              </details>
 
-              <Panel title="Fictional patient directory">
-                <TextField
-                  label="Search fictional patients"
-                  value={patientSearch}
-                  onChange={(e) => setPatientSearch(e.target.value)}
-                  placeholder="Name or patient ID"
-                />
+              <Panel
+                title="Fictional patient directory"
+                actions={
+                  activePatient && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => navigate('Orders')}
+                    >
+                      + Order Exam for {activePatient.name} <ArrowRight size={13} />
+                    </Button>
+                  )
+                }
+              >
+                <div className="ui-table-tools">
+                  <TextField
+                    label="Search fictional patients"
+                    value={patientSearch}
+                    onChange={(e) => setPatientSearch(e.target.value)}
+                    placeholder="Name, patient ID, DOB or issuer..."
+                  />
+                  <div className="filter-bar" role="group" aria-label="Patient directory filters">
+                    <div className="filter-chip-group" role="group" aria-label="Filter by patient category">
+                      {(
+                        [
+                          ['ALL', 'All Patients', state.patients.length],
+                          ['STANDARD', 'Active Standard', state.patients.filter((p) => !p.temporary && !p.mergedInto).length],
+                          ['TRAUMA', 'Emergency Trauma', state.patients.filter((p) => p.temporary).length],
+                          ['MERGED', 'Merged Records', state.patients.filter((p) => Boolean(p.mergedInto)).length],
+                          ['WITH_STUDIES', 'Has Studies', state.patients.filter((p) => state.studies.some((s) => s.patientId === p.id)).length],
+                        ] as const
+                      ).map(([cat, label, count]) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          className={patientCategoryFilter === cat ? 'filter-chip active' : 'filter-chip'}
+                          onClick={() => setPatientCategoryFilter(cat)}
+                        >
+                          {label}
+                          <span className="filter-chip-count">{count}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="filter-inline-select">
+                      <span>Sex</span>
+                      <select
+                        aria-label="Filter patients by sex"
+                        value={patientSexFilter}
+                        onChange={(e) => setPatientSexFilter(e.target.value as 'ALL' | 'F' | 'M' | 'X')}
+                      >
+                        <option value="ALL">All</option>
+                        <option value="F">F</option>
+                        <option value="M">M</option>
+                        <option value="X">X / O</option>
+                      </select>
+                    </label>
+
+                    {(patientSearch || patientCategoryFilter !== 'ALL' || patientSexFilter !== 'ALL') && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setPatientSearch('');
+                          setPatientCategoryFilter('ALL');
+                          setPatientSexFilter('ALL');
+                        }}
+                      >
+                        <RotateCcw size={12} /> Clear filters
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
                 <div className="patient-grid">
                   {state.patients
-                    .filter((p) => `${p.name} ${p.id}`.toLowerCase().includes(patientSearch.toLowerCase()))
-                    .map((p) => (
-                      <button
-                        type="button"
-                        className={selectedPatient === p.id ? 'patient selected' : 'patient'}
-                        key={p.id}
-                        onClick={() => setSelectedPatient(p.id)}
-                      >
-                        <span className="avatar">
-                          {p.name
-                            .split(' ')
-                            .map((x) => x[0])
-                            .join('')}
-                        </span>
-                        <strong>{p.name}</strong>
-                        <small>
-                          {p.id} · {p.dob}
-                        </small>
-                        {p.temporary && <Badge tone="warn">Emergency Temp</Badge>}
-                        {p.mergedInto && <Badge tone="info">Merged → {p.mergedInto}</Badge>}
-                      </button>
-                    ))}
+                    .filter((p) => {
+                      if (patientCategoryFilter === 'STANDARD' && (p.temporary || p.mergedInto)) return false;
+                      if (patientCategoryFilter === 'TRAUMA' && !p.temporary) return false;
+                      if (patientCategoryFilter === 'MERGED' && !p.mergedInto) return false;
+                      if (patientCategoryFilter === 'WITH_STUDIES' && !state.studies.some((s) => s.patientId === p.id)) return false;
+                      if (patientSexFilter !== 'ALL') {
+                        if (patientSexFilter === 'X' && !['X', 'O', 'Unspecified'].includes(p.sex)) return false;
+                        if (patientSexFilter !== 'X' && p.sex !== patientSexFilter) return false;
+                      }
+                      return `${p.name} ${p.id} ${p.dob} ${p.issuer ?? ''}`
+                        .toLowerCase()
+                        .includes(patientSearch.toLowerCase());
+                    })
+                    .map((p) => {
+                      const linkedCount = state.studies.filter((s) => s.patientId === p.id).length;
+                      return (
+                        <button
+                          type="button"
+                          className={selectedPatient === p.id ? 'patient selected' : 'patient'}
+                          key={p.id}
+                          onClick={() => setSelectedPatient(p.id)}
+                        >
+                          <span className="avatar">
+                            {p.name
+                              .split(' ')
+                              .map((x) => x[0])
+                              .join('')}
+                          </span>
+                          <strong>{p.name}</strong>
+                          <small>
+                            {p.id} · {p.dob} · Sex: {p.sex}
+                          </small>
+                          <div className="row" style={{ gap: 4, justifyContent: 'center' }}>
+                            <Badge tone={linkedCount > 0 ? 'brand' : 'neutral'}>
+                              {linkedCount} {linkedCount === 1 ? 'study' : 'studies'}
+                            </Badge>
+                            {p.temporary && <Badge tone="warn">Emergency Temp</Badge>}
+                            {p.mergedInto && <Badge tone="info">Merged → {p.mergedInto}</Badge>}
+                          </div>
+                        </button>
+                      );
+                    })}
                 </div>
                 <h3 style={{ marginBottom: 12 }}>{activePatient?.name} · linked studies</h3>
                 <StudyTable
@@ -934,6 +1099,7 @@ function RadFlowWorkspace({
 
           {page === 'Schedule' && (
             <div className="stack">
+              {mode === 'server' && <RealDataPanel baseUrl={remoteEngine.baseUrl} studies={state.studies} />}
               <Panel
                 title="Schedule requested orders"
                 description="The matching scanner room is assigned automatically: CT-01, MR-01 or XR-01."
@@ -1050,30 +1216,26 @@ function RadFlowWorkspace({
                 )}
               </Panel>
 
-              <Panel
-                tone="warn"
-                title="Failure laboratory"
-                description="Deterministic faults block the next relevant operation. Resolve the fault, then retry that action."
-              >
-                <div className="row">
-                  {(['mismatch', 'pacsFailure'] as const).map((kind) => (
-                    <Button
-                      variant={state[kind] ? 'danger' : 'default'}
-                      key={kind}
-                      onClick={() => void act({ type: 'inject', kind, value: !state[kind] })}
-                    >
-                      {state[kind] ? 'Resolve' : 'Inject'}{' '}
-                      {kind === 'mismatch' ? 'patient-ID mismatch' : 'PACS transfer failure'}
-                    </Button>
-                  ))}
-                </div>
-                <small style={{ display: 'block', marginTop: 12 }}>
-                  Active:{' '}
-                  {state.mismatch ? 'Identity mismatch. ' : ''}
-                  {state.pacsFailure ? 'PACS transfer failure. ' : ''}
-                  {!state.mismatch && !state.pacsFailure ? 'None' : ''}
-                </small>
-              </Panel>
+              {(showTechnicalTools || state.mismatch || state.pacsFailure) && (
+                <Panel
+                  tone="warn"
+                  title="Error Simulation (Testing Only)"
+                  description="Simulate a patient-ID mismatch or PACS network failure to see how the hospital system blocks and recovers."
+                >
+                  <div className="row">
+                    {(['mismatch', 'pacsFailure'] as const).map((kind) => (
+                      <Button
+                        variant={state[kind] ? 'danger' : 'default'}
+                        key={kind}
+                        onClick={() => void act({ type: 'inject', kind, value: !state[kind] })}
+                      >
+                        {state[kind] ? 'Fix' : 'Simulate'}{' '}
+                        {kind === 'mismatch' ? 'Patient-ID Mismatch' : 'PACS Connection Error'}
+                      </Button>
+                    ))}
+                  </div>
+                </Panel>
+              )}
             </div>
           )}
 
@@ -1126,6 +1288,12 @@ function RadFlowWorkspace({
                 description="Every clinical action (registering a patient, ordering, scheduling, scanning, or archiving) generates a standard HL7 or DICOM message between two hospital actors. Click 'Inspect & Explain' on any row to see what it means and view the raw message."
                 actions={
                   <div className="row">
+                    <TextField
+                      label="Search messages & payloads"
+                      placeholder="Operation, actor, patient ID, raw HL7/DICOM..."
+                      value={monitorSearch}
+                      onChange={(e) => setMonitorSearch(e.target.value)}
+                    />
                     <SelectField
                       label="Filter by IHE Step"
                       value={transactionFilter}
@@ -1148,6 +1316,7 @@ function RadFlowWorkspace({
                         'DICOM MPPS',
                         'DICOM C-STORE',
                         'DICOM Storage Commitment',
+                        'DICOMweb (WIA)',
                         'internal simulation',
                       ].map((p) => (
                         <option key={p}>{p}</option>
@@ -1168,6 +1337,27 @@ function RadFlowWorkspace({
                     <SelectField label="Profile" value={profileFilter} onChange={e => setProfileFilter(e.target.value)}>
                       <option>All profiles</option><option>SWF.b</option><option>WIA</option>
                     </SelectField>
+                    {(monitorSearch ||
+                      transactionFilter !== 'All transactions' ||
+                      protocolFilter !== 'All protocols' ||
+                      statusFilter !== 'All statuses' ||
+                      studyFilter !== 'All studies' ||
+                      profileFilter !== 'All profiles') && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setMonitorSearch('');
+                          setTransactionFilter('All transactions');
+                          setProtocolFilter('All protocols');
+                          setStatusFilter('All statuses');
+                          setStudyFilter('All studies');
+                          setProfileFilter('All profiles');
+                        }}
+                      >
+                        <RotateCcw size={12} /> Clear filters
+                      </Button>
+                    )}
                     <Button size="sm" onClick={() => {
                       const blob = new Blob([JSON.stringify({at:new Date().toISOString(),mode,events:filteredEvents},null,2)],{type:'application/json'});
                       const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href=url;link.download='radflow-trace.json';link.click();URL.revokeObjectURL(url);
